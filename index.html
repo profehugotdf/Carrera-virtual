@@ -167,7 +167,9 @@
   .hud-item.fantasma .val.adelante{color:var(--z2);}
   .hud-item.fantasma .val.atras{color:var(--pulso);}
 
-  #canvasEscena{width:100%; height:320px; display:block; border-radius:12px; background:#0d1a12;}
+  #canvasEscena{width:100%; height:320px; display:block; background:#0d1a12;}
+  .escena-ancha{width:100vw; margin-left:calc(50% - 50vw);} /* v162: de borde a borde (body tiene overflow-x:hidden) */
+  .escena-ancha canvas{display:block;}
   /* v104: con una sesión en curso, deslizar hacia abajo NO recarga la página (Chrome/Brave Android) */
   html.en-sesion, html.en-sesion body{overscroll-behavior-y:none;}
   /* v146: ahora también fuera de la sesión (Hugo se salió de la página al deslizar de más después de finalizar): nunca recarga al tirar hacia abajo */
@@ -275,7 +277,7 @@
 <body>
 
 <header>
-  <div class="titulowrap"><h1>Correr</h1><span class="ver">v161</span></div>
+  <div class="titulowrap"><h1>Correr</h1><span class="ver">v162</span></div>
   <span id="hdrFecha" style="font-size:11px;color:var(--muted);font-family:var(--mono);"></span>
 </header>
 
@@ -571,17 +573,20 @@
 
       <div id="wrapEscena" style="display:none; margin-top:12px;">
         <div id="lineaVueltaEscena" class="estado-conexion" style="text-align:center; margin-bottom:6px;"></div>
-        <div style="position:relative;">
-          <canvas id="canvasEscena" height="320" onclick="if (escenarioActual === 'ruta' && glRutaOn() && !glVivoFalla) glCamSiguiente()"></canvas>
+        <!-- v162: escenario y mapa de borde a borde de la pantalla, el mapa pegado abajo (Hugo, 1-dic) -->
+        <div class="escena-ancha">
+          <div style="position:relative;">
+            <canvas id="canvasEscena" height="320" onclick="if (escenarioActual === 'ruta' && glRutaOn() && !glVivoFalla) glCamSiguiente()"></canvas>
+          </div>
+          <!-- v102: vista panorámica del recorrido GPX (solo con escenario "Recorrido") -->
+          <canvas id="canvasPanorama" style="display:none; width:100%; height:300px; background:#0d1a12;"></canvas>
         </div>
-        <!-- v161: vista 3D (WebGL) del recorrido, con cinco cámaras -->
+        <!-- v161: vista 3D (WebGL) del recorrido, con seis cámaras (v162: debajo del mapa) -->
         <div id="glRutaBox" style="display:none; margin-top:8px;">
           <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox" id="glRutaOn" onchange="glRutaCambio()" style="width:22px;height:22px;"> 🧊 Vista 3D (WebGL)</label>
           <div id="glCamsRuta" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;"></div>
           <div class="estado-conexion" id="glDiag" style="margin-top:4px; font-size:11px;"></div>
         </div>
-        <!-- v102: vista panorámica del recorrido GPX (solo con escenario "Recorrido") -->
-        <canvas id="canvasPanorama" style="display:none; width:100%; height:300px; margin-top:8px; border-radius:12px; background:#0d1a12;"></canvas>
         <!-- v135: mirar el recorrido sin correr (solo sin sesión) -->
         <div id="previaRuta" style="display:none; margin-top:8px;">
           <label>Mirar el recorrido sin correr</label>
@@ -3652,6 +3657,9 @@
        (correr_gl_ruta, prendida por defecto); si WebGL no anda o falla, vuelve sola a la vista 2D de siempre y el motivo queda escrito
        debajo (glDiag). La cámara sigue una distancia suavizada (distanciaVisualRuta): distanciaAcumM avanza de a un segundo.
        El fantasma corre al lado (1,1 m a la derecha) con su propia fase. Falta: pista, sendero, Carrera virtual en 3D.
+   v162: ↔️ el escenario y el mapa van de borde a borde de la pantalla y el mapa queda pegado abajo del escenario (Hugo, 1-dic, con
+       captura de la v161: "quisiera que la animación ocupe el máximo ancho de la pantalla y pegada al mapa"). Contenedor .escena-ancha
+       (100vw con margen negativo; el body ya tiene overflow-x:hidden), sin bordes redondeados; el tilde 3D y las cámaras pasan abajo del mapa.
 */
 
 /* ---------------- CLAVES DE ALMACENAMIENTO ---------------- */
