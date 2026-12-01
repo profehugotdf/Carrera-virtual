@@ -275,7 +275,7 @@
 <body>
 
 <header>
-  <div class="titulowrap"><h1>Correr</h1><span class="ver">v157</span></div>
+  <div class="titulowrap"><h1>Correr</h1><span class="ver">v158</span></div>
   <span id="hdrFecha" style="font-size:11px;color:var(--muted);font-family:var(--mono);"></span>
 </header>
 
@@ -349,6 +349,7 @@
               <button class="btn chico" onclick="agregarBloque('incremental')">+ Incremental</button>
               <button class="btn chico" onclick="agregarBloque('constante')">+ Constante</button>
             </div>
+            <button class="btn chico" onclick="agregarBloque('zona')" style="margin-top:6px;">+ Mantener una zona de pulso</button>
             <button class="btn chico" onclick="agregarBloque('libre')" style="margin-top:6px;">+ Libre hasta completar el total</button>
             <div class="fila" style="margin-top:10px; border-top:1px solid var(--borde); padding-top:10px;">
               <button class="btn chico" onclick="guardarPlantillaPlan()">Guardar como plantilla</button>
@@ -3617,6 +3618,14 @@
        repeticiones: "Recuperación (seg)" a "(km/h)" (b.recupSeg, b.recupKmh; 0 s = sin recuperación). El progreso
        lleva repBloque y recup; al empezar cada repetición de un incremental se vuelve a esperar a la cinta (v155).
        La duración y la distancia estimadas cuentan las repeticiones. Planes viejos: sin el campo, 1 vez.
+   v158: 🎯 BLOQUE "MANTENER ZONA" (Hugo, 1-dic: "un bloque donde inicie a 6 km/h hasta llegar a Z3, ahí inicia el
+       bloque de Z3, donde si pasa 3 o 1 segundos a Z4 baja 0.1 de velocidad hasta mantenerse en Z3 nuevamente").
+       Lo primero ya se arma con un incremental "hasta Z3" (Sostener 0). Lo nuevo es {tipo:'zona', zonaObjetivo,
+       duracionSeg, segArriba, segAbajo, pasoKmh, velInicialKmh|null, topeKmh}: durante la duración, si el pulso
+       pasa segArriba seg seguidos por ENCIMA de la zona baja pasoKmh (y vuelve a contar); si pasa segAbajo seg por
+       DEBAJO sube pasoKmh (0 = no sube). Sin "Arranca a", sigue con la velocidad que traía la cinta (la del bloque
+       anterior). Estado en el progreso: zVel, zEstado, zDesde (al repetir el bloque conserva zVel).
+       pasoPlan recibe la velocidad actual como 5º parámetro, solo para arrancar este bloque.
 */
 
 /* ---------------- CLAVES DE ALMACENAMIENTO ---------------- */
@@ -6457,7 +6466,7 @@ function duracionBloque(b, plan) {
   return duracionUnaVez(b, plan) * n + recupSegBloque(b) * (n - 1);
 }
 function duracionUnaVez(b, plan) {
-  if (b.tipo === 'constante') return b.duracionSeg;
+  if (b.tipo === 'constante' || b.tipo === 'zona') return b.duracionSeg; // v158: 'zona' = mantener zona
   if (b.tipo === 'incremental') {
     // los que terminan por zona no tienen duración conocida: para el resumen del constructor se
     // devuelve 0 y se aclara aparte, en vez de mostrar un total falso
@@ -6509,8 +6518,8 @@ function siguienteBloque(prog, plan, t) {
   // v157: primero las repeticiones del bloque (con su recuperación entre medio), después el bloque siguiente
   const bAct = plan.bloques[prog.bloqueIndex], repB = prog.repBloque || 1;
   if (bAct && repB < repeticionesBloque(bAct)) {
-    if (!prog.recup && recupSegBloque(bAct) > 0) return { ...prog, recup: true, inicioBloqueSeg: t, inicioZonaSeg: null };
-    return { ...prog, repBloque: repB + 1, recup: false, inicioBloqueSeg: t, inicioZonaSeg: null };
+    if (!prog.recup && recupSegBloque(bAct) > 0) return { ...prog, recup: true, inicioBloqueSeg: t, inicioZonaSeg: null, zEstado: null, zDesde: null };
+    return { ...prog, repBloque: repB + 1, recup: false, inicioBloqueSeg: t, inicioZonaSeg: null, zEstado: null, zDesde: null };
   }
   let idx = prog.bloqueIndex + 1, rep = prog.repeticion;
   if (idx >= plan.bloques.length) {
@@ -6523,7 +6532,7 @@ function siguienteBloque(prog, plan, t) {
 // antemano, así que el plan dejó de ser una función pura del tiempo (v64) y pasó a ser una máquina
 // de estados que avanza por eventos. zonaActual puede ser null (sin banda): en ese caso un bloque
 // "hasta ZN" nunca se cumple solo — se avisa aparte en vez de colgarse en silencio.
-function pasoPlan(prog, plan, t, zonaActual) {
+function pasoPlan(prog, plan, t, zonaActual, velActual) {
   if (prog.terminado) return { prog, velocidadObjetivo: null, etiqueta: 'Plan completo', segundosRestantes: null, evento: null, sostenidoSeg: 0 };
   const b = plan.bloques[prog.bloqueIndex];
   const tEnBloque = t - prog.inicioBloqueSeg;
@@ -6537,6 +6546,27 @@ function pasoPlan(prog, plan, t, zonaActual) {
     segundosRestantes = dur - tEnBloque;
     if (tEnBloque >= dur) debeTerminar = true;
     etiqueta = 'Recuperación ' + velocidadObjetivo.toFixed(1) + ' km/h';
+  } else if (b.tipo === 'zona') { // v158: mantener la zona ajustando la velocidad de a pasoKmh
+    const paso = b.pasoKmh > 0 ? b.pasoKmh : 0.1, zObj = b.zonaObjetivo;
+    let zVel = prog.zVel, zEstado = prog.zEstado || null, zDesde = prog.zDesde;
+    if (zVel == null) zVel = (b.velInicialKmh > 0) ? b.velInicialKmh : ((velActual > 0) ? velActual : 6);
+    const tope = b.topeKmh > 0 ? b.topeKmh : null;
+    let aviso = '';
+    if (zonaActual != null && zonaActual > zObj && b.segArriba >= 0) {
+      if (zEstado !== 'arriba') { zEstado = 'arriba'; zDesde = t; }
+      if (t - zDesde >= Math.max(1, b.segArriba)) { zVel = Math.max(1, zVel - paso); zDesde = t; }
+      aviso = ' · Z' + zonaActual + ': baja en ' + Math.max(0, Math.ceil(Math.max(1, b.segArriba) - (t - zDesde))) + 's';
+    } else if (zonaActual != null && zonaActual < zObj && b.segAbajo > 0) {
+      if (zEstado !== 'abajo') { zEstado = 'abajo'; zDesde = t; }
+      if (t - zDesde >= b.segAbajo) { zVel = tope != null ? Math.min(tope, zVel + paso) : zVel + paso; zDesde = t; }
+      aviso = ' · Z' + zonaActual + ': sube en ' + Math.max(0, Math.ceil(b.segAbajo - (t - zDesde))) + 's';
+    } else { zEstado = null; zDesde = null; if (zonaActual === zObj) aviso = ' · en Z' + zObj + ' ✓'; }
+    zVel = r1Plan(zVel);
+    prog = { ...prog, zVel, zEstado, zDesde };
+    velocidadObjetivo = zVel;
+    segundosRestantes = b.duracionSeg - tEnBloque;
+    if (tEnBloque >= b.duracionSeg) debeTerminar = true;
+    etiqueta = 'Mantener Z' + zObj + aviso;
   } else if (b.tipo === 'incremental') {
     const esc = Math.floor(tEnBloque / b.duracionEscalonSeg);
     if (b.finPor === 'zona') {
@@ -6593,6 +6623,9 @@ function descripcionUnaVez(b, plan) {
   const min = (duracionUnaVez(b, plan) / 60);
   const dur = (Math.round(min * 10) / 10) + ' min';
   if (b.tipo === 'constante') return 'Constante ' + b.velocidadKmh.toFixed(1) + ' km/h · ' + dur;
+  if (b.tipo === 'zona') return 'Mantener Z' + b.zonaObjetivo + ' · ' + dur + ' · ' + (b.velInicialKmh > 0 ? 'arranca a ' + b.velInicialKmh.toFixed(1) + ' km/h' : 'sigue con la velocidad que traía') +
+    ' · −' + String(b.pasoKmh || 0.1).replace('.', ',') + ' tras ' + Math.max(1, b.segArriba) + ' s arriba' +
+    (b.segAbajo > 0 ? ', +' + String(b.pasoKmh || 0.1).replace('.', ',') + ' tras ' + b.segAbajo + ' s abajo' : ', no sube') + (b.topeKmh > 0 ? ' · tope ' + b.topeKmh.toFixed(1) : ''); // v158
   if (b.tipo === 'incremental') {
     if (b.finPor === 'zona') return 'Incremental desde ' + b.velInicialKmh.toFixed(1) + ' km/h (+' + b.incrementoKmh +
       ' cada ' + fmtSegEscalon(b.duracionEscalonSeg) + ')' + (segSostenerZona(b) > 0 ? ' hasta sostener Z' + b.zonaObjetivo + ' ' + segSostenerZona(b) + 's · ' : ' hasta tocar Z' + b.zonaObjetivo + ' · ') +
@@ -6689,6 +6722,7 @@ function cambiarTotalPlan() {
 function agregarBloque(tipo) {
   if (tipo === 'incremental') planEnEdicion.bloques.push({ tipo, velInicialKmh: 6, velFinalKmh: 10, incrementoKmh: 0.5, duracionEscalonSeg: 60, finPor: 'velocidad', zonaObjetivo: 4 });
   else if (tipo === 'constante') planEnEdicion.bloques.push({ tipo, velocidadKmh: 8, duracionSeg: 300 });
+  else if (tipo === 'zona') planEnEdicion.bloques.push({ tipo, zonaObjetivo: 3, duracionSeg: 600, segArriba: 3, segAbajo: 30, pasoKmh: 0.1, velInicialKmh: null, topeKmh: 0 }); // v158
   else planEnEdicion.bloques.push({ tipo: 'libre', resto: true });
   renderConstructorPlan();
 }
@@ -6722,6 +6756,9 @@ function avisoEscalonCorto(b) {
     (b.duracionEscalonSeg < INTERVALO_COLA_CINTA_MS / 1000 ? '; con el firmware viejo (un toque cada 0,4 s) se va a quedar atrás.' : '.') + '</div>';
 }
 function editarCampoBloque(i, campo, valor) {
+  // v158: "Arranca a" vacío (o 0) en Mantener zona = sigue con la velocidad que traía
+  if (campo === 'velInicialKmh' && planEnEdicion.bloques[i].tipo === 'zona' && !(parseFloat(valor) > 0)) { planEnEdicion.bloques[i].velInicialKmh = null; renderConstructorPlan(); return; }
+  if (campo === 'zonaObjetivo') { planEnEdicion.bloques[i][campo] = parseInt(valor, 10); renderConstructorPlan(); return; }
   const v = parseFloat(valor);
   if (!(v >= 0)) return;
   // v153: el escalón acepta décimas de segundo, con mínimo ESCALON_MIN_SEG (un toque del ESP32 en tandas)
@@ -6733,6 +6770,10 @@ function editarCampoBloque(i, campo, valor) {
     const e = Math.min(120, Math.round(v));
     if (e !== v) toast('Sostener: segundos enteros, hasta 120');
     planEnEdicion.bloques[i][campo] = e;
+  } else if (campo === 'segArriba' || campo === 'segAbajo') { // v158
+    planEnEdicion.bloques[i][campo] = Math.min(600, Math.round(v));
+  } else if (campo === 'pasoKmh') {
+    planEnEdicion.bloques[i][campo] = Math.max(0.1, Math.round(v * 10) / 10);
   } else if (campo === 'repetir') { // v157
     planEnEdicion.bloques[i][campo] = Math.min(50, Math.max(1, Math.round(v)));
   } else planEnEdicion.bloques[i][campo] = (campo === 'duracionSeg' || campo === 'recupSeg') ? Math.round(v) : v;
@@ -6770,6 +6811,18 @@ function renderConstructorPlan() {
             '<div class="fila" style="margin-top:6px;"><div><label>Sostener (seg)</label><input type="number" step="1" min="0" max="120" inputmode="numeric" value="' + segSostenerZona(b) + '" onchange="editarCampoBloque(' + i + ',\'sostenerSeg\',this.value)"></div>' + // v156
             '<div class="estado-conexion" style="align-self:end;">' + (segSostenerZona(b) > 0 ? 'Segundos seguidos en la zona (o más alta) para dar la serie por cumplida.' : 'Con 0 termina apenas toca la zona.') + '</div></div>' : '') +
           avisoEscalonCorto(b); // v153
+      } else if (b.tipo === 'zona') { // v158
+        const inp = (lab, campo, val, extra) => '<div><label>' + lab + '</label><input type="number" ' + extra + ' value="' + val + '" onchange="editarCampoBloque(' + i + ',\'' + campo + '\',this.value)"></div>';
+        html += '<div class="fila" style="margin-top:6px;"><div><label>Zona a mantener</label><select onchange="editarCampoBloque(' + i + ',\'zonaObjetivo\',this.value)">' +
+            [1,2,3,4,5].map(z => '<option value="' + z + '"' + (b.zonaObjetivo === z ? ' selected' : '') + '>Z' + z + '</option>').join('') + '</select></div>' +
+            inp('Duración (seg)', 'duracionSeg', b.duracionSeg, 'step="30" min="0" inputmode="numeric"') + '</div>' +
+          '<div class="fila" style="margin-top:6px;">' + inp('Bajar tras (seg arriba)', 'segArriba', Math.max(1, b.segArriba), 'step="1" min="1" inputmode="numeric"') +
+            inp('Subir tras (seg abajo)', 'segAbajo', b.segAbajo || 0, 'step="5" min="0" inputmode="numeric"') + '</div>' +
+          '<div class="fila" style="margin-top:6px;">' + inp('Paso (km/h)', 'pasoKmh', b.pasoKmh || 0.1, 'step="0.1" min="0.1" inputmode="decimal"') +
+            inp('Arranca a (km/h)', 'velInicialKmh', b.velInicialKmh > 0 ? b.velInicialKmh : '', 'step="0.1" min="0" inputmode="decimal" placeholder="la que traía"') + '</div>' +
+          '<div class="fila" style="margin-top:6px;">' + inp('Tope (km/h)', 'topeKmh', b.topeKmh > 0 ? b.topeKmh : '', 'step="0.1" min="0" inputmode="decimal" placeholder="sin tope"') +
+            '<div class="estado-conexion" style="align-self:end;">Si el pulso pasa a una zona más alta, baja ' + String(b.pasoKmh || 0.1).replace('.', ',') + ' km/h cada ' + Math.max(1, b.segArriba) + ' s' +
+            (b.segAbajo > 0 ? '; si cae a una más baja, sube cada ' + b.segAbajo + ' s.' : '; con "Subir tras" en 0 nunca sube.') + ' Vacío en "Arranca a": sigue con la velocidad del bloque anterior.</div></div>';
       } else if (b.tipo === 'constante') {
         html += '<div class="fila" style="margin-top:6px;">' +
           '<div><label>Velocidad (km/h)</label><input type="number" step="0.1" value="' + b.velocidadKmh + '" onchange="editarCampoBloque(' + i + ',\'velocidadKmh\',this.value)"></div>' +
@@ -6800,7 +6853,7 @@ function renderConstructorPlan() {
       (planEnEdicion.bloques.some(b => b.tipo === 'libre' && b.resto) ? '' : ' (agregá un bloque "libre hasta completar" para rellenar)');
   }
   const distTotal = distanciaTotalPlan(planEnEdicion);
-  const hayDistDesconocida = planEnEdicion.bloques.some(b => b.tipo === 'libre' || (b.tipo === 'incremental' && b.finPor === 'zona'));
+  const hayDistDesconocida = planEnEdicion.bloques.some(b => b.tipo === 'libre' || b.tipo === 'zona' || (b.tipo === 'incremental' && b.finPor === 'zona'));
   txt += ' · Distancia estimada: ' + (distTotal / 1000).toFixed(2) + ' km' +
     (hayDistDesconocida ? ' (parcial — hay bloques de velocidad libre o que terminan por zona, esos no se pueden calcular de antemano)' : '');
   document.getElementById('resumenPlan').textContent = txt;
@@ -6845,7 +6898,7 @@ function actualizarPlan(tSeg, zonaActual) {
   let est = null, vueltas = 0;
   while (vueltas++ < 20) {
     const repAntes = progresoPlan.repeticion, repBAntes = progresoPlan.repBloque || 1, bAntes = planActivo.bloques[progresoPlan.bloqueIndex];
-    const r = pasoPlan(progresoPlan, planActivo, tSeg, zonaActual);
+    const r = pasoPlan(progresoPlan, planActivo, tSeg, zonaActual, velocidadManualKmh); // v158: velocidad actual para arrancar "Mantener zona"
     if (r.evento === 'objetivoCumplido') {
       const totalReps = planActivo.repeticiones || 1;
       const nB = bAntes ? repeticionesBloque(bAntes) : 1; // v157
@@ -6858,6 +6911,7 @@ function actualizarPlan(tSeg, zonaActual) {
     }
     const avanzo = r.prog !== progresoPlan && (r.prog.bloqueIndex !== progresoPlan.bloqueIndex || r.prog.repeticion !== progresoPlan.repeticion || r.prog.terminado ||
       (r.prog.repBloque || 1) !== (progresoPlan.repBloque || 1) || !!r.prog.recup !== !!progresoPlan.recup); // v157
+    // v158: avanzo=false aunque cambie el estado de "Mantener zona": se guarda igual (progresoPlan = r.prog)
     progresoPlan = r.prog;
     est = r;
     if (!avanzo || progresoPlan.terminado) break;
@@ -6887,7 +6941,7 @@ function actualizarPlan(tSeg, zonaActual) {
     else progresoPlan = { ...progresoPlan, inicioBloqueSeg: tSeg, inicioZonaSeg: null };
   }
   // estado ya del bloque en curso (si el bucle avanzó, hay que releerlo para mostrar lo correcto)
-  est = pasoPlan(progresoPlan, planActivo, tSeg, planEsperaCinta != null ? null : zonaActual);
+  est = pasoPlan(progresoPlan, planActivo, tSeg, planEsperaCinta != null ? null : zonaActual, velocidadManualKmh);
   if (est.velocidadObjetivo != null && est.velocidadObjetivo !== planUltimoObjetivo) {
     planUltimoObjetivo = est.velocidadObjetivo;
     // v92: con la cinta conectada por BLE y la velocidad de referencia cargada, la mueve sola.
@@ -6905,7 +6959,7 @@ function actualizarPlan(tSeg, zonaActual) {
   }
 
   const bAct = planActivo.bloques[progresoPlan.bloqueIndex];
-  if (bAct && bAct.finPor === 'zona' && zonaActual == null && !planSinBandaAvisado) {
+  if (bAct && (bAct.finPor === 'zona' || bAct.tipo === 'zona') && zonaActual == null && !planSinBandaAvisado) {
     planSinBandaAvisado = true;
     toast('Este bloque termina por pulso, pero no hay banda conectada');
     logBLE('Plan — bloque por zona SIN datos de pulso: no va a cumplirse solo', '#d29922');
