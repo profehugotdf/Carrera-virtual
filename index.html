@@ -275,7 +275,7 @@
 <body>
 
 <header>
-  <div class="titulowrap"><h1>Correr</h1><span class="ver">v159</span></div>
+  <div class="titulowrap"><h1>Correr</h1><span class="ver">v160</span></div>
   <span id="hdrFecha" style="font-size:11px;color:var(--muted);font-family:var(--mono);"></span>
 </header>
 
@@ -3630,6 +3630,12 @@
        se mantenga bordeando la Z3 y no que caiga a Z1"). Con b.borde = true, estando DENTRO de la zona también sube
        (cada segAbajo seg), hasta rozar la zona siguiente; ahí baja como siempre. Así la velocidad va buscando el
        techo de la zona en vez de quedarse donde entró. Campo "Apuntar a" en el editor; planes viejos: toda la zona.
+   v160: ↕️ TRES FORMAS DE BORDEAR (Hugo, 1-dic: "las alternativas para este bloque deberían bordear la zona inferior,
+       bordear la zona superior, y oscilar bordeando inferior y superior"). b.apuntar = 'zona' | 'arriba' | 'abajo' |
+       'oscilar' (b.borde de la v159 se lee como 'arriba'). Dentro de la zona, cada b.segBuscar seg (campo "Acercarse
+       al borde cada", 30 por defecto) mueve la velocidad un paso hacia el borde elegido; al tocar la zona de al lado
+       corrige con "Bajar tras" / "Subir tras" como antes. 'oscilar' cambia de dirección (prog.zDir) cada vez que
+       toca una zona vecina: sube hasta rozar la de arriba, baja hasta rozar la de abajo, y así.
 */
 
 /* ---------------- CLAVES DE ALMACENAMIENTO ---------------- */
@@ -6514,6 +6520,9 @@ function distanciaTotalPlan(plan) {
 const SEG_SOSTENER_ZONA = 15; // hay que sostener la zona objetivo 15s para dar el bloque por cumplido (decisión de Hugo, v65)
 // v156: cada bloque puede tener su propio tiempo (b.sostenerSeg); sin el campo (planes viejos), 15 s
 function segSostenerZona(b) { return (b && Number.isFinite(b.sostenerSeg) && b.sostenerSeg >= 0) ? b.sostenerSeg : SEG_SOSTENER_ZONA; }
+// v160: hacia dónde apunta un bloque "Mantener zona" ('zona' | 'arriba' | 'abajo' | 'oscilar'); v159 guardaba borde:true
+function modoZonaBloque(b) { return ['zona', 'arriba', 'abajo', 'oscilar'].includes(b.apuntar) ? b.apuntar : (b.borde ? 'arriba' : 'zona'); }
+const TXT_MODO_ZONA = { zona: '', arriba: ' al borde de arriba', abajo: ' al borde de abajo', oscilar: ' oscilando entre los bordes' };
 function r1Plan(v) { return Math.round(v * 10) / 10; }
 function progresoInicial() {
   return { bloqueIndex: 0, repeticion: 1, repBloque: 1, recup: false, inicioBloqueSeg: 0, inicioZonaSeg: null, terminado: false };
@@ -6555,18 +6564,29 @@ function pasoPlan(prog, plan, t, zonaActual, velActual) {
     let zVel = prog.zVel, zEstado = prog.zEstado || null, zDesde = prog.zDesde;
     if (zVel == null) zVel = (b.velInicialKmh > 0) ? b.velInicialKmh : ((velActual > 0) ? velActual : 6);
     const tope = b.topeKmh > 0 ? b.topeKmh : null;
-    let aviso = '';
-    if (zonaActual != null && zonaActual > zObj && b.segArriba >= 0) {
+    let aviso = '', zDir = prog.zDir || 1;
+    const modo = modoZonaBloque(b), segBuscar = b.segBuscar > 0 ? b.segBuscar : (b.borde && b.segAbajo > 0 ? b.segAbajo : 30);
+    if (zonaActual != null && zonaActual > zObj) {
+      zDir = -1; // v160: tocó la de arriba → en "oscilar" ahora va a buscar el borde de abajo
       if (zEstado !== 'arriba') { zEstado = 'arriba'; zDesde = t; }
       if (t - zDesde >= Math.max(1, b.segArriba)) { zVel = Math.max(1, zVel - paso); zDesde = t; }
       aviso = ' · Z' + zonaActual + ': baja en ' + Math.max(0, Math.ceil(Math.max(1, b.segArriba) - (t - zDesde))) + 's';
-    } else if (zonaActual != null && (zonaActual < zObj || (b.borde && zonaActual === zObj)) && b.segAbajo > 0) { // v159: borde = sube también dentro de la zona
-      if (zEstado !== 'abajo') { zEstado = 'abajo'; zDesde = t; }
-      if (t - zDesde >= b.segAbajo) { zVel = tope != null ? Math.min(tope, zVel + paso) : zVel + paso; zDesde = t; }
-      aviso = ' · Z' + zonaActual + (zonaActual === zObj ? ' ✓, buscando el borde: sube en ' : ': sube en ') + Math.max(0, Math.ceil(b.segAbajo - (t - zDesde))) + 's';
+    } else if (zonaActual != null && zonaActual < zObj) {
+      zDir = 1;
+      if (b.segAbajo > 0) {
+        if (zEstado !== 'abajo') { zEstado = 'abajo'; zDesde = t; }
+        if (t - zDesde >= b.segAbajo) { zVel = tope != null ? Math.min(tope, zVel + paso) : zVel + paso; zDesde = t; }
+        aviso = ' · Z' + zonaActual + ': sube en ' + Math.max(0, Math.ceil(b.segAbajo - (t - zDesde))) + 's';
+      } else { zEstado = null; zDesde = null; aviso = ' · Z' + zonaActual; }
+    } else if (zonaActual === zObj && modo !== 'zona') { // v160: dentro de la zona, ir hacia el borde
+      const dir = modo === 'arriba' ? 1 : modo === 'abajo' ? -1 : zDir;
+      const est = dir > 0 ? 'buscaArriba' : 'buscaAbajo';
+      if (zEstado !== est) { zEstado = est; zDesde = t; }
+      if (t - zDesde >= segBuscar) { zVel = dir > 0 ? (tope != null ? Math.min(tope, zVel + paso) : zVel + paso) : Math.max(1, zVel - paso); zDesde = t; }
+      aviso = ' · Z' + zObj + ' ✓, buscando el borde de ' + (dir > 0 ? 'arriba: sube' : 'abajo: baja') + ' en ' + Math.max(0, Math.ceil(segBuscar - (t - zDesde))) + 's';
     } else { zEstado = null; zDesde = null; if (zonaActual === zObj) aviso = ' · en Z' + zObj + ' ✓'; }
     zVel = r1Plan(zVel);
-    prog = { ...prog, zVel, zEstado, zDesde };
+    prog = { ...prog, zVel, zEstado, zDesde, zDir };
     velocidadObjetivo = zVel;
     segundosRestantes = b.duracionSeg - tEnBloque;
     if (tEnBloque >= b.duracionSeg) debeTerminar = true;
@@ -6627,9 +6647,10 @@ function descripcionUnaVez(b, plan) {
   const min = (duracionUnaVez(b, plan) / 60);
   const dur = (Math.round(min * 10) / 10) + ' min';
   if (b.tipo === 'constante') return 'Constante ' + b.velocidadKmh.toFixed(1) + ' km/h · ' + dur;
-  if (b.tipo === 'zona') return 'Mantener Z' + b.zonaObjetivo + (b.borde ? ' al borde de Z' + (b.zonaObjetivo + 1) : '') + ' · ' + dur + ' · ' + (b.velInicialKmh > 0 ? 'arranca a ' + b.velInicialKmh.toFixed(1) + ' km/h' : 'sigue con la velocidad que traía') +
+  if (b.tipo === 'zona') return 'Mantener Z' + b.zonaObjetivo + TXT_MODO_ZONA[modoZonaBloque(b)] + ' · ' + dur + ' · ' + (b.velInicialKmh > 0 ? 'arranca a ' + b.velInicialKmh.toFixed(1) + ' km/h' : 'sigue con la velocidad que traía') +
     ' · −' + String(b.pasoKmh || 0.1).replace('.', ',') + ' tras ' + Math.max(1, b.segArriba) + ' s arriba' +
-    (b.segAbajo > 0 ? ', +' + String(b.pasoKmh || 0.1).replace('.', ',') + ' tras ' + b.segAbajo + ' s abajo' : ', no sube') + (b.topeKmh > 0 ? ' · tope ' + b.topeKmh.toFixed(1) : ''); // v158
+    (b.segAbajo > 0 ? ', +' + String(b.pasoKmh || 0.1).replace('.', ',') + ' tras ' + b.segAbajo + ' s abajo' : ', no sube') +
+    (modoZonaBloque(b) !== 'zona' ? ' · se acerca al borde cada ' + (b.segBuscar > 0 ? b.segBuscar : 30) + ' s' : '') + (b.topeKmh > 0 ? ' · tope ' + b.topeKmh.toFixed(1) : ''); // v158
   if (b.tipo === 'incremental') {
     if (b.finPor === 'zona') return 'Incremental desde ' + b.velInicialKmh.toFixed(1) + ' km/h (+' + b.incrementoKmh +
       ' cada ' + fmtSegEscalon(b.duracionEscalonSeg) + ')' + (segSostenerZona(b) > 0 ? ' hasta sostener Z' + b.zonaObjetivo + ' ' + segSostenerZona(b) + 's · ' : ' hasta tocar Z' + b.zonaObjetivo + ' · ') +
@@ -6763,7 +6784,11 @@ function editarCampoBloque(i, campo, valor) {
   // v158: "Arranca a" vacío (o 0) en Mantener zona = sigue con la velocidad que traía
   if (campo === 'velInicialKmh' && planEnEdicion.bloques[i].tipo === 'zona' && !(parseFloat(valor) > 0)) { planEnEdicion.bloques[i].velInicialKmh = null; renderConstructorPlan(); return; }
   if (campo === 'zonaObjetivo') { planEnEdicion.bloques[i][campo] = parseInt(valor, 10); renderConstructorPlan(); return; }
-  if (campo === 'borde') { planEnEdicion.bloques[i].borde = valor === '1'; if (planEnEdicion.bloques[i].borde && !(planEnEdicion.bloques[i].segAbajo > 0)) planEnEdicion.bloques[i].segAbajo = 30; renderConstructorPlan(); return; } // v159
+  if (campo === 'apuntar') { // v160
+    const bq = planEnEdicion.bloques[i];
+    if (!(bq.segBuscar > 0)) bq.segBuscar = (bq.borde && bq.segAbajo > 0) ? bq.segAbajo : 30;
+    bq.apuntar = valor; delete bq.borde; renderConstructorPlan(); return;
+  }
   const v = parseFloat(valor);
   if (!(v >= 0)) return;
   // v153: el escalón acepta décimas de segundo, con mínimo ESCALON_MIN_SEG (un toque del ESP32 en tandas)
@@ -6775,7 +6800,7 @@ function editarCampoBloque(i, campo, valor) {
     const e = Math.min(120, Math.round(v));
     if (e !== v) toast('Sostener: segundos enteros, hasta 120');
     planEnEdicion.bloques[i][campo] = e;
-  } else if (campo === 'segArriba' || campo === 'segAbajo') { // v158
+  } else if (campo === 'segArriba' || campo === 'segAbajo' || campo === 'segBuscar') { // v158, v160
     planEnEdicion.bloques[i][campo] = Math.min(600, Math.round(v));
   } else if (campo === 'pasoKmh') {
     planEnEdicion.bloques[i][campo] = Math.max(0.1, Math.round(v * 10) / 10);
@@ -6821,16 +6846,19 @@ function renderConstructorPlan() {
         html += '<div class="fila" style="margin-top:6px;"><div><label>Zona a mantener</label><select onchange="editarCampoBloque(' + i + ',\'zonaObjetivo\',this.value)">' +
             [1,2,3,4,5].map(z => '<option value="' + z + '"' + (b.zonaObjetivo === z ? ' selected' : '') + '>Z' + z + '</option>').join('') + '</select></div>' +
             inp('Duración (seg)', 'duracionSeg', b.duracionSeg, 'step="30" min="0" inputmode="numeric"') + '</div>' +
-          '<label style="margin-top:6px;">Apuntar a</label><select onchange="editarCampoBloque(' + i + ',\'borde\',this.value)">' + // v159
-            '<option value="0"' + (b.borde ? '' : ' selected') + '>Toda la zona (se queda donde entra)</option>' +
-            '<option value="1"' + (b.borde ? ' selected' : '') + '>El borde de arriba (roza la Z' + (b.zonaObjetivo + 1) + ')</option></select>' +
+          '<label style="margin-top:6px;">Apuntar a</label><select onchange="editarCampoBloque(' + i + ',\'apuntar\',this.value)">' + // v159, v160
+            [['zona', 'Toda la zona (se queda donde entra)'], ['arriba', 'El borde de arriba (roza la Z' + (b.zonaObjetivo + 1) + ')'],
+             ['abajo', 'El borde de abajo (roza la Z' + (b.zonaObjetivo - 1) + ')'], ['oscilar', 'Oscilar entre los dos bordes']]
+              .map(o => '<option value="' + o[0] + '"' + (modoZonaBloque(b) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>' +
           '<div class="fila" style="margin-top:6px;">' + inp('Bajar tras (seg arriba)', 'segArriba', Math.max(1, b.segArriba), 'step="1" min="1" inputmode="numeric"') +
             inp('Subir tras (seg abajo)', 'segAbajo', b.segAbajo || 0, 'step="5" min="0" inputmode="numeric"') + '</div>' +
+          (modoZonaBloque(b) !== 'zona' ? '<div class="fila" style="margin-top:6px;">' + inp('Acercarse al borde cada (seg)', 'segBuscar', b.segBuscar > 0 ? b.segBuscar : 30, 'step="5" min="1" inputmode="numeric"') + // v160
+            '<div class="estado-conexion" style="align-self:end;">Dentro de la Z' + b.zonaObjetivo + ', un paso hacia el borde cada tanto. Más largo = más suave.</div></div>' : '') +
           '<div class="fila" style="margin-top:6px;">' + inp('Paso (km/h)', 'pasoKmh', b.pasoKmh || 0.1, 'step="0.1" min="0.1" inputmode="decimal"') +
             inp('Arranca a (km/h)', 'velInicialKmh', b.velInicialKmh > 0 ? b.velInicialKmh : '', 'step="0.1" min="0" inputmode="decimal" placeholder="la que traía"') + '</div>' +
           '<div class="fila" style="margin-top:6px;">' + inp('Tope (km/h)', 'topeKmh', b.topeKmh > 0 ? b.topeKmh : '', 'step="0.1" min="0" inputmode="decimal" placeholder="sin tope"') +
             '<div class="estado-conexion" style="align-self:end;">Si el pulso pasa a una zona más alta, baja ' + String(b.pasoKmh || 0.1).replace('.', ',') + ' km/h cada ' + Math.max(1, b.segArriba) + ' s' +
-            (b.segAbajo > 0 ? (b.borde ? '; mientras esté en Z' + b.zonaObjetivo + ' o más abajo, sube cada ' + b.segAbajo + ' s hasta rozar la Z' + (b.zonaObjetivo + 1) + '.' : '; si cae a una más baja, sube cada ' + b.segAbajo + ' s.') : '; con "Subir tras" en 0 nunca sube.') + ' Vacío en "Arranca a": sigue con la velocidad del bloque anterior.</div></div>';
+            (b.segAbajo > 0 ? '; si cae a una más baja, sube cada ' + b.segAbajo + ' s.' : '; con "Subir tras" en 0 no sube cuando cae a una más baja.') + ' Vacío en "Arranca a": sigue con la velocidad del bloque anterior.</div></div>';
       } else if (b.tipo === 'constante') {
         html += '<div class="fila" style="margin-top:6px;">' +
           '<div><label>Velocidad (km/h)</label><input type="number" step="0.1" value="' + b.velocidadKmh + '" onchange="editarCampoBloque(' + i + ',\'velocidadKmh\',this.value)"></div>' +
