@@ -275,7 +275,7 @@
 <body>
 
 <header>
-  <div class="titulowrap"><h1>Correr</h1><span class="ver">v158</span></div>
+  <div class="titulowrap"><h1>Correr</h1><span class="ver">v159</span></div>
   <span id="hdrFecha" style="font-size:11px;color:var(--muted);font-family:var(--mono);"></span>
 </header>
 
@@ -3626,6 +3626,10 @@
        DEBAJO sube pasoKmh (0 = no sube). Sin "Arranca a", sigue con la velocidad que traía la cinta (la del bloque
        anterior). Estado en el progreso: zVel, zEstado, zDesde (al repetir el bloque conserva zVel).
        pasoPlan recibe la velocidad actual como 5º parámetro, solo para arrancar este bloque.
+   v159: 🔝 MANTENER ZONA "AL BORDE DE ARRIBA" (Hugo, 1-dic, con un bloque Mantener Z2: "quisiera que la velocidad
+       se mantenga bordeando la Z3 y no que caiga a Z1"). Con b.borde = true, estando DENTRO de la zona también sube
+       (cada segAbajo seg), hasta rozar la zona siguiente; ahí baja como siempre. Así la velocidad va buscando el
+       techo de la zona en vez de quedarse donde entró. Campo "Apuntar a" en el editor; planes viejos: toda la zona.
 */
 
 /* ---------------- CLAVES DE ALMACENAMIENTO ---------------- */
@@ -6556,10 +6560,10 @@ function pasoPlan(prog, plan, t, zonaActual, velActual) {
       if (zEstado !== 'arriba') { zEstado = 'arriba'; zDesde = t; }
       if (t - zDesde >= Math.max(1, b.segArriba)) { zVel = Math.max(1, zVel - paso); zDesde = t; }
       aviso = ' · Z' + zonaActual + ': baja en ' + Math.max(0, Math.ceil(Math.max(1, b.segArriba) - (t - zDesde))) + 's';
-    } else if (zonaActual != null && zonaActual < zObj && b.segAbajo > 0) {
+    } else if (zonaActual != null && (zonaActual < zObj || (b.borde && zonaActual === zObj)) && b.segAbajo > 0) { // v159: borde = sube también dentro de la zona
       if (zEstado !== 'abajo') { zEstado = 'abajo'; zDesde = t; }
       if (t - zDesde >= b.segAbajo) { zVel = tope != null ? Math.min(tope, zVel + paso) : zVel + paso; zDesde = t; }
-      aviso = ' · Z' + zonaActual + ': sube en ' + Math.max(0, Math.ceil(b.segAbajo - (t - zDesde))) + 's';
+      aviso = ' · Z' + zonaActual + (zonaActual === zObj ? ' ✓, buscando el borde: sube en ' : ': sube en ') + Math.max(0, Math.ceil(b.segAbajo - (t - zDesde))) + 's';
     } else { zEstado = null; zDesde = null; if (zonaActual === zObj) aviso = ' · en Z' + zObj + ' ✓'; }
     zVel = r1Plan(zVel);
     prog = { ...prog, zVel, zEstado, zDesde };
@@ -6623,7 +6627,7 @@ function descripcionUnaVez(b, plan) {
   const min = (duracionUnaVez(b, plan) / 60);
   const dur = (Math.round(min * 10) / 10) + ' min';
   if (b.tipo === 'constante') return 'Constante ' + b.velocidadKmh.toFixed(1) + ' km/h · ' + dur;
-  if (b.tipo === 'zona') return 'Mantener Z' + b.zonaObjetivo + ' · ' + dur + ' · ' + (b.velInicialKmh > 0 ? 'arranca a ' + b.velInicialKmh.toFixed(1) + ' km/h' : 'sigue con la velocidad que traía') +
+  if (b.tipo === 'zona') return 'Mantener Z' + b.zonaObjetivo + (b.borde ? ' al borde de Z' + (b.zonaObjetivo + 1) : '') + ' · ' + dur + ' · ' + (b.velInicialKmh > 0 ? 'arranca a ' + b.velInicialKmh.toFixed(1) + ' km/h' : 'sigue con la velocidad que traía') +
     ' · −' + String(b.pasoKmh || 0.1).replace('.', ',') + ' tras ' + Math.max(1, b.segArriba) + ' s arriba' +
     (b.segAbajo > 0 ? ', +' + String(b.pasoKmh || 0.1).replace('.', ',') + ' tras ' + b.segAbajo + ' s abajo' : ', no sube') + (b.topeKmh > 0 ? ' · tope ' + b.topeKmh.toFixed(1) : ''); // v158
   if (b.tipo === 'incremental') {
@@ -6759,6 +6763,7 @@ function editarCampoBloque(i, campo, valor) {
   // v158: "Arranca a" vacío (o 0) en Mantener zona = sigue con la velocidad que traía
   if (campo === 'velInicialKmh' && planEnEdicion.bloques[i].tipo === 'zona' && !(parseFloat(valor) > 0)) { planEnEdicion.bloques[i].velInicialKmh = null; renderConstructorPlan(); return; }
   if (campo === 'zonaObjetivo') { planEnEdicion.bloques[i][campo] = parseInt(valor, 10); renderConstructorPlan(); return; }
+  if (campo === 'borde') { planEnEdicion.bloques[i].borde = valor === '1'; if (planEnEdicion.bloques[i].borde && !(planEnEdicion.bloques[i].segAbajo > 0)) planEnEdicion.bloques[i].segAbajo = 30; renderConstructorPlan(); return; } // v159
   const v = parseFloat(valor);
   if (!(v >= 0)) return;
   // v153: el escalón acepta décimas de segundo, con mínimo ESCALON_MIN_SEG (un toque del ESP32 en tandas)
@@ -6816,13 +6821,16 @@ function renderConstructorPlan() {
         html += '<div class="fila" style="margin-top:6px;"><div><label>Zona a mantener</label><select onchange="editarCampoBloque(' + i + ',\'zonaObjetivo\',this.value)">' +
             [1,2,3,4,5].map(z => '<option value="' + z + '"' + (b.zonaObjetivo === z ? ' selected' : '') + '>Z' + z + '</option>').join('') + '</select></div>' +
             inp('Duración (seg)', 'duracionSeg', b.duracionSeg, 'step="30" min="0" inputmode="numeric"') + '</div>' +
+          '<label style="margin-top:6px;">Apuntar a</label><select onchange="editarCampoBloque(' + i + ',\'borde\',this.value)">' + // v159
+            '<option value="0"' + (b.borde ? '' : ' selected') + '>Toda la zona (se queda donde entra)</option>' +
+            '<option value="1"' + (b.borde ? ' selected' : '') + '>El borde de arriba (roza la Z' + (b.zonaObjetivo + 1) + ')</option></select>' +
           '<div class="fila" style="margin-top:6px;">' + inp('Bajar tras (seg arriba)', 'segArriba', Math.max(1, b.segArriba), 'step="1" min="1" inputmode="numeric"') +
             inp('Subir tras (seg abajo)', 'segAbajo', b.segAbajo || 0, 'step="5" min="0" inputmode="numeric"') + '</div>' +
           '<div class="fila" style="margin-top:6px;">' + inp('Paso (km/h)', 'pasoKmh', b.pasoKmh || 0.1, 'step="0.1" min="0.1" inputmode="decimal"') +
             inp('Arranca a (km/h)', 'velInicialKmh', b.velInicialKmh > 0 ? b.velInicialKmh : '', 'step="0.1" min="0" inputmode="decimal" placeholder="la que traía"') + '</div>' +
           '<div class="fila" style="margin-top:6px;">' + inp('Tope (km/h)', 'topeKmh', b.topeKmh > 0 ? b.topeKmh : '', 'step="0.1" min="0" inputmode="decimal" placeholder="sin tope"') +
             '<div class="estado-conexion" style="align-self:end;">Si el pulso pasa a una zona más alta, baja ' + String(b.pasoKmh || 0.1).replace('.', ',') + ' km/h cada ' + Math.max(1, b.segArriba) + ' s' +
-            (b.segAbajo > 0 ? '; si cae a una más baja, sube cada ' + b.segAbajo + ' s.' : '; con "Subir tras" en 0 nunca sube.') + ' Vacío en "Arranca a": sigue con la velocidad del bloque anterior.</div></div>';
+            (b.segAbajo > 0 ? (b.borde ? '; mientras esté en Z' + b.zonaObjetivo + ' o más abajo, sube cada ' + b.segAbajo + ' s hasta rozar la Z' + (b.zonaObjetivo + 1) + '.' : '; si cae a una más baja, sube cada ' + b.segAbajo + ' s.') : '; con "Subir tras" en 0 nunca sube.') + ' Vacío en "Arranca a": sigue con la velocidad del bloque anterior.</div></div>';
       } else if (b.tipo === 'constante') {
         html += '<div class="fila" style="margin-top:6px;">' +
           '<div><label>Velocidad (km/h)</label><input type="number" step="0.1" value="' + b.velocidadKmh + '" onchange="editarCampoBloque(' + i + ',\'velocidadKmh\',this.value)"></div>' +
