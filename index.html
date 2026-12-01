@@ -275,7 +275,7 @@
 <body>
 
 <header>
-  <div class="titulowrap"><h1>Correr</h1><span class="ver">v160</span></div>
+  <div class="titulowrap"><h1>Correr</h1><span class="ver">v161</span></div>
   <span id="hdrFecha" style="font-size:11px;color:var(--muted);font-family:var(--mono);"></span>
 </header>
 
@@ -572,7 +572,13 @@
       <div id="wrapEscena" style="display:none; margin-top:12px;">
         <div id="lineaVueltaEscena" class="estado-conexion" style="text-align:center; margin-bottom:6px;"></div>
         <div style="position:relative;">
-          <canvas id="canvasEscena" height="320"></canvas>
+          <canvas id="canvasEscena" height="320" onclick="if (escenarioActual === 'ruta' && glRutaOn() && !glVivoFalla) glCamSiguiente()"></canvas>
+        </div>
+        <!-- v161: vista 3D (WebGL) del recorrido, con cinco cámaras -->
+        <div id="glRutaBox" style="display:none; margin-top:8px;">
+          <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox" id="glRutaOn" onchange="glRutaCambio()" style="width:22px;height:22px;"> 🧊 Vista 3D (WebGL)</label>
+          <div id="glCamsRuta" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;"></div>
+          <div class="estado-conexion" id="glDiag" style="margin-top:4px; font-size:11px;"></div>
         </div>
         <!-- v102: vista panorámica del recorrido GPX (solo con escenario "Recorrido") -->
         <canvas id="canvasPanorama" style="display:none; width:100%; height:300px; margin-top:8px; border-radius:12px; background:#0d1a12;"></canvas>
@@ -3636,6 +3642,16 @@
        al borde cada", 30 por defecto) mueve la velocidad un paso hacia el borde elegido; al tocar la zona de al lado
        corrige con "Bajar tras" / "Subir tras" como antes. 'oscilar' cambia de dirección (prog.zDir) cada vez que
        toca una zona vecina: sube hasta rozar la de arriba, baja hasta rozar la de abajo, y así.
+   v161: 🧊 VISTA 3D (WebGL) DEL RECORRIDO (Hugo, 1-dic: "¿podríamos usar WebGL en la animación, como en Kayak y Bici, para hacerla
+       lo más realista posible?"; eligió empezar por Recorrido y seguir con los demás escenarios, y el corredor con las poses del Editor).
+       Bloque entre las marcas GLR-INI y GLR-FIN = el GLR de Bici v210 (terreno, calzada, costados reales de Rumbo, cerros reales, clima, luz,
+       sombras, cámaras) con un CORREDOR en vez del ciclista: costado y altura de rodilla, pie, codo y muñeca salen del Editor tal cual
+       (poseCorredor3D, misma mezcla de franjas que drawRunnerRear); el adelante-atrás se calcula (muslo por ángulo según la fase,
+       pantorrilla y antebrazo por el largo que les falta). Llegada a cuadros con arco. Seis cámaras (correr_gl_cam): trasera, lateral
+       (nueva, para mirar la técnica), frontal, alta, primera persona y dron; tocar el escenario pasa a la siguiente. Tilde "Vista 3D"
+       (correr_gl_ruta, prendida por defecto); si WebGL no anda o falla, vuelve sola a la vista 2D de siempre y el motivo queda escrito
+       debajo (glDiag). La cámara sigue una distancia suavizada (distanciaVisualRuta): distanciaAcumM avanza de a un segundo.
+       El fantasma corre al lado (1,1 m a la derecha) con su propia fase. Falta: pista, sendero, Carrera virtual en 3D.
 */
 
 /* ---------------- CLAVES DE ALMACENAMIENTO ---------------- */
@@ -7571,6 +7587,7 @@ function loopEscena(ts) {
   roadLastEscena = ts;
   const cadHz = ((actual.cadencia || 168) / 60 / 2); // ciclos de zancada/seg (168spm de base si no hay dato real)
   if (sesionActiva && !sesionPausada) { runnerPhase += 2 * Math.PI * cadHz * dt; ghostRunnerPhase += 2 * Math.PI * cadHz * dt; }
+  else if (!sesionActiva && previaRAF) runnerPhase += 2 * Math.PI * cadHz * dt; // v161: recorriendo sin correr, el corredor también se mueve
   renderEscena();
   if (ts - panoramaUltimoDibujo > 500) { panoramaUltimoDibujo = ts; dibujarPanorama(); } // v102
   roadRAFEscena = requestAnimationFrame(loopEscena);
@@ -8122,9 +8139,742 @@ function velCorrerConViento(v0, frente, m) {
   const f = v => (CR_RUN * m + k * (v + frente) * Math.abs(v + frente)) * v - E;
   let a = 0, b = v0 * 2 + 3; for (let i = 0; i < 50; i++) { const c = (a + b) / 2; if (f(c) > 0) b = c; else a = c; } return (a + b) / 2;
 }
+/*GLR-INI*/
+/* v161: 🧊 VISTA 3D (WebGL) DEL RECORRIDO, traída de Bici Indoor (bloque GLR de Bici v210: terreno, calzada, costados reales de Rumbo con
+   casas, árboles y veredas, cerros reales, clima, luz y sombras, cinco cámaras). Lo que cambia respecto de Bici: el ciclista es un CORREDOR
+   con las poses del Editor (S.pose, S.fase), la llegada a cuadros (S.meta) y la primera persona a la altura de los ojos. Si se mejora en Bici,
+   traer los cambios a mano: no es una copia exacta. Si WebGL falla, la app vuelve a la vista 2D (roadBands). */
+const GLR=(()=>{'use strict';
+const VS='attribute vec3 aPos;attribute vec3 aNor;attribute vec3 aCol;uniform mat4 uVP;uniform vec3 uSun;uniform float uL;varying vec3 vC;varying float vD;'+
+ 'void main(){vec4 p=uVP*vec4(aPos,1.0);gl_Position=p;vD=p.w;vec3 n=normalize(aNor);float d=max(dot(n,uSun),0.0);float up=0.5+0.5*n.y;float lit=0.46+0.14*up+0.52*d;float l=min(1.0,mix(0.80+0.08*up,lit,uL));vC=aCol*l;}';
+const FS='precision mediump float;varying vec3 vC;varying float vD;uniform vec3 uFog;uniform float uK;uniform float uAl;'+
+ 'void main(){float f=1.0-exp(-vD*uK);gl_FragColor=vec4(mix(vC,uFog,clamp(f,0.0,0.96)),uAl);}';
+let msB=0,cv=null,gl=null,prog=null,vbo=null,failed='',lost=false,msgs=[],q=1;
+const U={};
+const note=m=>{msgs.push(m);if(msgs.length>8)msgs.shift();};
+const col=c=>{ if(Array.isArray(c))return c; c=String(c||'#808080').trim();
+  if(c[0]==='#'){ if(c.length===4)c='#'+c[1]+c[1]+c[2]+c[2]+c[3]+c[3]; const n=parseInt(c.slice(1,7),16); return [(n>>16&255)/255,(n>>8&255)/255,(n&255)/255]; }
+  const m=c.match(/[\d.]+/g)||[128,128,128]; return [m[0]/255,m[1]/255,m[2]/255]; };
+const tone=(c,k)=>c.map(v=>Math.max(0,Math.min(1,v*k)));
+const mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
+const hash=n=>{const x=Math.sin(n*12.9898+4.1)*43758.5453;return x-Math.floor(x);};
+/* ---- matrices ---- */
+const V={sub:(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],dot:(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],
+  cross:(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],norm:a=>{const l=Math.hypot(a[0],a[1],a[2])||1;return [a[0]/l,a[1]/l,a[2]/l];}};
+function persp(fy,asp,n,f){const t=1/Math.tan(fy/2),m=new Float32Array(16);m[0]=t/asp;m[5]=t;m[10]=(f+n)/(n-f);m[11]=-1;m[14]=2*f*n/(n-f);return m;}
+function look(e,c,u){const f=V.norm(V.sub(c,e)),s=V.norm(V.cross(f,u)),uu=V.cross(s,f);
+  return new Float32Array([s[0],uu[0],-f[0],0,s[1],uu[1],-f[1],0,s[2],uu[2],-f[2],0,-V.dot(s,e),-V.dot(uu,e),V.dot(f,e),1]);}
+function mul(a,b){const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+r]*b[c*4+k];o[c*4+r]=s;}return o;}
+/* ---- geometría ---- */
+function tri(B,a,b,c,k,fl,hint){const ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2],vx=c[0]-a[0],vy=c[1]-a[1],vz=c[2]-a[2];
+  let nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;let l=Math.hypot(nx,ny,nz)||1;nx/=l;ny/=l;nz/=l;
+  if(hint){const mx=(a[0]+b[0]+c[0])/3-hint[0],my=(a[1]+b[1]+c[1])/3-hint[1],mz=(a[2]+b[2]+c[2])/3-hint[2];if(nx*mx+ny*my+nz*mz<0){nx=-nx;ny=-ny;nz=-nz;}}
+  else if(ny<0){nx=-nx;ny=-ny;nz=-nz;}
+  if(fl){nx*=1-fl;nz*=1-fl;ny=ny*(1-fl)+fl;l=Math.hypot(nx,ny,nz)||1;nx/=l;ny/=l;nz/=l;}
+  B.push(a[0],a[1],a[2],nx,ny,nz,k[0],k[1],k[2],b[0],b[1],b[2],nx,ny,nz,k[0],k[1],k[2],c[0],c[1],c[2],nx,ny,nz,k[0],k[1],k[2]);}
+const quad=(B,a,b,c,d,k,fl,hint)=>{tri(B,a,b,c,k,fl,hint);tri(B,a,c,d,k,fl,hint);};
+function obox(B,c,X,Y,Z,sx,sy,sz,k){ // caja orientada, ejes unitarios, tamaño total
+  const p=(a,b,d)=>[c[0]+X[0]*a*sx/2+Y[0]*b*sy/2+Z[0]*d*sz/2,c[1]+X[1]*a*sx/2+Y[1]*b*sy/2+Z[1]*d*sz/2,c[2]+X[2]*a*sx/2+Y[2]*b*sy/2+Z[2]*d*sz/2];
+  const v=[p(-1,-1,-1),p(1,-1,-1),p(1,1,-1),p(-1,1,-1),p(-1,-1,1),p(1,-1,1),p(1,1,1),p(-1,1,1)];
+  for(const f of [[0,1,2,3],[5,4,7,6],[4,0,3,7],[1,5,6,2],[3,2,6,7],[4,5,1,0]])quad(B,v[f[0]],v[f[1]],v[f[2]],v[f[3]],k,0,c);}
+function cone(B,x,y,z,r,h,k,seg,tx,tz){seg=seg||7;const top=[x+(tx||0),y+h,z+(tz||0)];for(let i=0;i<seg;i++){const a0=i/seg*6.2832,a1=(i+1)/seg*6.2832;
+  tri(B,[x+Math.cos(a0)*r,y,z+Math.sin(a0)*r],[x+Math.cos(a1)*r,y,z+Math.sin(a1)*r],top,k,0,[x,y+h*.3,z]);}}
+/* ---- WebGL ---- */
+function sh(t,s){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw new Error('shader: '+gl.getShaderInfoLog(o));return o;}
+function init(){
+  cv=document.createElement('canvas');
+  gl=cv.getContext('webgl',{antialias:true,alpha:true,premultipliedAlpha:true,powerPreference:'high-performance'})||cv.getContext('experimental-webgl');
+  if(!gl)throw new Error('este navegador no da WebGL');
+  prog=gl.createProgram();gl.attachShader(prog,sh(gl.VERTEX_SHADER,VS));gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,FS));
+  ['aPos','aNor','aCol'].forEach((a,i)=>gl.bindAttribLocation(prog,i,a));gl.linkProgram(prog);
+  if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw new Error('link: '+gl.getProgramInfoLog(prog));
+  for(const n of ['uVP','uSun','uFog','uK','uL','uAl'])U[n]=gl.getUniformLocation(prog,n);
+  vbo=gl.createBuffer();
+  cv.addEventListener('webglcontextlost',e=>{e.preventDefault();lost=true;note('contexto gráfico perdido');});
+  cv.addEventListener('webglcontextrestored',()=>{try{lost=false;init2();note('contexto gráfico recuperado');}catch(e){failed=e.message;}});
+}
+function init2(){ // tras perder el contexto: recrea programa y buffer sin tocar el canvas
+  prog=gl.createProgram();gl.attachShader(prog,sh(gl.VERTEX_SHADER,VS));gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,FS));
+  ['aPos','aNor','aCol'].forEach((a,i)=>gl.bindAttribLocation(prog,i,a));gl.linkProgram(prog);
+  for(const n of ['uVP','uSun','uFog','uK','uL','uAl'])U[n]=gl.getUniformLocation(prog,n);vbo=gl.createBuffer();}
+function flush(B,VP,fog,K){
+  if(!B.length)return;
+  gl.bindBuffer(gl.ARRAY_BUFFER,vbo);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(B),gl.DYNAMIC_DRAW);
+  for(let i=0;i<3;i++){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,3,gl.FLOAT,false,36,i*12);}
+  gl.uniformMatrix4fv(U.uVP,false,VP);gl.uniform3fv(U.uFog,fog);gl.uniform1f(U.uK,K);
+  gl.drawArrays(gl.TRIANGLES,0,B.length/9);
+}
+/* ---- el mundo ---- */
+const G=4, HW=2.6, SH=1.6, EXAG=2.6;                // EXAG: el desnivel se dibuja ×2,6 (Hugo: se sentía muy leve en subidas y bajadas)                       // semiancho de la calzada y de la banquina (m)
+const hzAngF=a=>a<=0?a*HZ_EX:HZ_MAX*Math.tanh(a*HZ_EX/HZ_MAX);
+const TRZ={};   // integración del recorrido desde el km 0 por ruta (rumbo suavizado, altura y posición cada G m): no cambia al avanzar, solo se extiende
+// v188: la altura y el rumbo que llegan de la app son escalonados (perfil muestreado cada varios metros): con 4 puntos de ±6 m se notaban "rampas y escalones" en la cámara y el ciclista.
+// Ahora se muestrea la altura cruda cada G m y se suaviza con un núcleo de ±28 m (pesos triangulares), y el rumbo con ±20 m; la altura se calcula con 8 muestras de adelanto.
+const KY_=[1,2,3,4,5,6,7,8,7,6,5,4,3,2,1], KB_=[1,2,3,4,5,4,3,2,1];     // 15 muestras = ±28 m ; 9 = ±16 m
+function traza(key,bFn,eFn,Dend){
+  let c=TRZ[key]; if(!c){ c=TRZ[key]={bs:[],ys:[],px:[0],pz:[0],yr:[],sx:[],sy:[]}; const ks=Object.keys(TRZ); if(ks.length>6)delete TRZ[ks[0]]; }
+  const hy=(KY_.length-1)/2, hb=(KB_.length-1)/2;
+  while(c.yr.length*G<=Dend+(hy+2)*G){ const i=c.yr.length, D=i*G; let e=0; for(const k of [-2,0,2])e+=eFn(Math.max(0,D+k)); c.yr.push(e/3*EXAG);
+    const b=bFn(Math.max(0,D)); c.sx.push(Math.sin(b)); c.sy.push(Math.cos(b)); }
+  while(c.bs.length*G<=Dend){ const i=c.bs.length;
+    let s=0,w=0; for(let k=-hy;k<=hy;k++){ const j=Math.max(0,i+k), wt=KY_[k+hy]; s+=c.yr[j]*wt; w+=wt; } c.ys.push(s/w);
+    let sx=0,sy=0; w=0; for(let k=-hb;k<=hb;k++){ const j=Math.max(0,i+k), wt=KB_[k+hb]; sx+=c.sx[j]*wt; sy+=c.sy[j]*wt; w+=wt; } c.bs.push(Math.atan2(sx,sy));
+    if(i>0){const a=c.bs[i-1],b=c.bs[i],bm=Math.atan2(Math.sin(a)+Math.sin(b),Math.cos(a)+Math.cos(b));c.px.push(c.px[i-1]+Math.sin(bm)*G);c.pz.push(c.pz[i-1]+Math.cos(bm)*G);} }
+  return c; }
+// v204: 🚁 DRON, igual que en Kayak Indoor (v158): tomas que se encadenan solas cada 11 s, con 3,5 s de transición suave y un paneo lento.
+// Cada toma = [ángulo alrededor del ciclista (π = atrás, 0 = adelante), distancia, altura]. Apunta al medio entre vos y el rival más
+// alejado a menos de 80 m (S.riders), y se aleja según la separación. Ojo y punto de mira suavizados (sin saltos al cambiar de toma).
+const DRON_TOMAS=[[Math.PI,9,3.2],[Math.PI*0.6,11,2.2],[Math.PI*0.85,24,15],[0.2,9,1.8],[-Math.PI*0.55,15,5.5]];
+let dronSm=null, lastProj=[];
+function camDron(S,at,gH){
+  const lerp=(a,b,t)=>a+(b-a)*t, tW=performance.now()/1000, DUR=11, TR=3.5, tt=tW/DUR, i=Math.floor(tt)%DRON_TOMAS.length, j=(i+1)%DRON_TOMAS.length, u=tt-Math.floor(tt);
+  const x0=1-TR/DUR, su=u<x0?0:(u-x0)/(TR/DUR), sm=su*su*(3-2*su), A_=DRON_TOMAS[i], B_=DRON_TOMAS[j];
+  const ang=lerp(A_[0]+.35*(u-.5),B_[0]-.175,sm); let dist=lerp(A_[1],B_[1],sm), alt=lerp(A_[2],B_[2],sm);
+  const me=at(0); let c=[me.x,me.y+.6,me.z];
+  let foco=null; for(const q of (S.riders||[])) if(Math.abs(q.s)<=80&&q.s>-138&&(!foco||Math.abs(q.s)>Math.abs(foco.s))) foco=q;
+  if(foco){ const g=at(foco.s), sep=Math.hypot(g.x-me.x,g.z-me.z); c=[(me.x+g.x)/2,(me.y+g.y)/2+.6,(me.z+g.z)/2]; dist=Math.max(dist,sep*.8+6); alt+=sep*.18; }
+  const fw=[Math.sin(me.b),0,Math.cos(me.b)], rt=[Math.cos(me.b),0,-Math.sin(me.b)], ca=Math.cos(ang)*dist, sa=Math.sin(ang)*dist;
+  let eye=[c[0]+fw[0]*ca+rt[0]*sa, c[1]+alt, c[2]+fw[2]*ca+rt[2]*sa], tgt=c;
+  const now=performance.now();
+  if(!dronSm||now<dronSm.t||now-dronSm.t>500||!dronSm.e.every(isFinite)||dronSm.k!==S.key||Math.hypot(eye[0]-dronSm.e[0],eye[2]-dronSm.e[2])>60) dronSm={e:eye.slice(),g:tgt.slice(),t:now,k:S.key};
+  if(gH) eye[1]=dronAlto(eye,tgt,gH,me.y);   // v205: la toma pedida ya sale por encima del terreno
+  const dt=Math.min(.2,(now-dronSm.t)/1000), ke=1-Math.exp(-dt/.22), kg=1-Math.exp(-dt/.35);
+  for(let k=0;k<3;k++){ dronSm.e[k]=lerp(dronSm.e[k],eye[k],ke); dronSm.g[k]=lerp(dronSm.g[k],tgt[k],kg); } dronSm.t=now;
+  // el mundo está relativo a la cámara y la cámara avanza con vos: el suavizado va en coordenadas relativas, así no queda atrás
+  eye=dronSm.e.slice(); tgt=dronSm.g.slice(); eye[1]=Math.max(eye[1],me.y+.6);
+  if(gH){ eye[1]=dronAlto(eye,tgt,gH,me.y); dronSm.e[1]=eye[1]; }   // v205: y la suavizada también (si no, al pasar de una toma a otra podía cruzar un cerro)
+  return {eye,tgt,fov:55};
+}
+// v205 (Hugo, 29-nov: "en el modo dron a veces pasa por abajo de la superficie"): el dron no se metía en cuenta el terreno, solo tu altura.
+// Altura mínima del dron: 3 m sobre el suelo donde está (más un poco por lo lejos, porque la grilla del suelo se hace más gruesa) y
+// que la línea hasta lo que mira pase al menos 1,5 m por encima del terreno (si un cerro tapa, sube hasta verte; tope 90 m sobre vos).
+function dronAlto(eye,tgt,gH,yMe){
+  const dx=tgt[0]-eye[0], dz=tgt[2]-eye[2], lejos=Math.hypot(dx,dz);
+  let y=Math.max(eye[1], gH(eye[0],eye[2])+3+lejos*.04);
+  // v208: el margen de 1,5 m se achica cerca de lo que mira (a 1 m del ciclista pedía 1,5 m sobre el asfalto y, dividido por lo poco que falta, subía el dron 3-4 m de golpe)
+  for(let i=1;i<=9;i++){ const t=i/10, g=gH(eye[0]+dx*t,eye[2]+dz*t)+1.5*Math.min(1,(1-t)*2.5);
+    const necesita=(g-tgt[1]*t)/(1-t); if(necesita>y) y=necesita; }
+  return Math.min(y,yMe+90);
+}
+function mundo(S){
+  const {d,bFn,eFn,sc,gs,hz}=S, LDm=S.land||null, ATR=(S.camMode===3||S.camMode===4)?140:16, BK=ATR===16?10:120, Ds=Math.max(0,Math.floor((d-ATR)/G)*G),   // v204: frontal y dron miran hacia atrás: el mundo arranca 140 m detrás
+  N=Math.ceil((d+700-Ds)/G)+1, SS=[];
+  // v180: grilla FIJA cada 4 m de distancia absoluta: los vértices no cambian cuando avanzás. v184: además se integra desde el km 0 (con caché por ruta,
+  // `S.key`) para que las coordenadas sean absolutas y la grilla del terreno quede fija en el mundo (no se mueve ni "nada" al avanzar).
+  const T=traza(S.key||'_',bFn,eFn,d+720), i0=Ds/G, bs=T.bs.slice(i0,i0+N), ys=T.ys.slice(i0,i0+N), px=T.px.slice(i0,i0+N), pz=T.pz.slice(i0,i0+N);
+  for(let i=0;i<N;i++)SS.push(Ds+i*G-d);
+  const rx=bs.map(b=>Math.cos(b)), rz=bs.map(b=>-Math.sin(b));   // derecha de la marcha
+  const atD=(D)=>{ const k=Math.max(0,Math.min(N-1.001,(D-Ds)/G)), i=Math.floor(k), t=k-i;
+    const y0=ys[Math.max(0,i-1)],y1=ys[i],y2=ys[i+1],y3=ys[Math.min(N-1,i+2)], yy=y1+.5*t*(y2-y0+t*(2*y0-5*y1+4*y2-y3+t*(3*(y1-y2)+y3-y0)));
+    return {x:px[i]+(px[i+1]-px[i])*t,y:yy,z:pz[i]+(pz[i+1]-pz[i])*t,b:Math.atan2(Math.sin(bs[i])*(1-t)+Math.sin(bs[i+1])*t,Math.cos(bs[i])*(1-t)+Math.cos(bs[i+1])*t)}; };
+  const C=atD(d), Cx=C.x, Cz=C.z; for(let i=0;i<N;i++){px[i]-=C.x;pz[i]-=C.z;ys[i]-=C.y;}      // todo relativo a la cámara
+  const P=(i,o,dy)=>[px[i]+rx[i]*o,ys[i]+(dy||0),pz[i]+rz[i]*o];
+  const at=(s)=>{ const a=atD(d+s); return {x:a.x,y:a.y,z:a.z,rx:Math.cos(a.b),rz:-Math.sin(a.b),b:a.b}; };
+  /* v189: clima (solo en tu recorrido en vivo con el clima prendido; S.wx={W,t}): nubes y velo gris en el cielo, niebla más densa con lluvia y nubes, asfalto y suelo mojados (más oscuros),
+     y los árboles se mecen con el viento (la copa se corre para donde sopla, con ráfagas) */
+  const W=S.wx&&S.wx.W||null, TW=S.wx?S.wx.t:0, wet=!!(W&&W.lluvia>0), gris=W?Math.min(.62,(W.nubes||0)/100*.42+(wet?.18+Math.min(.15,W.lluvia*.03):0)):0;
+  const wDir=W?(W.dir+180)*Math.PI/180:0, wAmp=W?Math.min(1,(W.v||0)/11):0;
+  const sway=(x,z,hh,fr)=>{ if(!wAmp)return [0,0]; const ph=x*.37+z*.21, g=.65+.35*Math.sin(TW*1.9+ph)+.25*Math.sin(TW*.7+ph*1.7), a=wAmp*g*hh*.07*fr; return [Math.sin(wDir)*a,Math.cos(wDir)*a]; };
+  const skyA=col(sc.sky[0]), skyB=mix(col(sc.sky[1]),[.5,.54,.58],gris*.8), gcol=tone(col(sc.ground),wet?.86:1), asf=tone(col(sc.asphalt),wet?.8:1);
+  /* v193: terreno REAL a los costados que manda Rumbo (`cost`: 7 alturas por lado respecto del camino y colores de la foto satelital, cada 25 m). Con eso el suelo
+     de los costados sigue la ladera y la barranca de verdad y toma su color (verde selva, casas, arena); no se usan la pared, el valle ni el agua del escenario
+     (Hugo, 17-nov, Ixtapa–Zihuatanejo: "no se parece al recorrido": había pared de roca pelada y agua donde hay ladera de selva). Lo que queda al nivel del mar
+     y con color de agua se dibuja como agua. Alturas ×1,3 (el camino va ×EXAG). */
+  const CO=S.cost?[]:null, CSX=1.3;
+  if(CO){ for(let i=0;i<N;i++){ const D=Ds+i*G, q=S.cost(D); if(q) q.e=eFn(D); CO.push(q); } if(!CO.some(Boolean)) CO.length=0; }
+  const hayCO=!!(CO&&CO.length);
+  // v209: mar lejano (S.mar(D) = [izq, der] metros hasta donde empieza el mar; 0 = no hay) y altura real del camino por muestra para bajar al nivel del mar
+  const MR=S.mar?[]:null, EE=[]; if(MR){ for(let i=0;i<N;i++){ const q=S.mar(Ds+i*G); MR.push(q&&(q[0]>0||q[1]>0)?q:null); } if(!MR.some(Boolean)) MR.length=0; }
+  const hayMR=!!(MR&&MR.length), eAt=k=>EE[k]!==undefined?EE[k]:(EE[k]=hayCO&&CO[k]?CO[k].e:eFn(Ds+k*G));
+  const VEGW={yungas:1,trees:1,lengas:1,pinar:1}, VEGL={yungas:1,pinar:1,lengas:1}, vegW=!!VEGW[sc.decor];   // v198: vegetación que cubre la pared y el barranco de una cornisa / que manda sobre el uso del suelo de Rumbo
+  const lT=hayCO?'normal':sc.wallSide==='left'?'wall':(sc.waterSide==='left'?'water':(sc.wallSide==='right'?'valley':'normal'));
+  const rT=hayCO?'normal':sc.wallSide==='right'?'wall':(sc.waterSide==='right'?'water':(sc.wallSide==='left'?'valley':'normal'));
+  const WL=(typeof WATER_LOOK!=='undefined'&&WATER_LOOK[sc.waterKind||'mar'])||{mid:'#2d7ea8',top:'#7fc4e0'}, wcol=col(WL.mid), wnear=col(WL.top||WL.mid);
+  const A=[], M=[], AW=[];                       // A: el mundo; M: cerros lejanos; AW (v209): el mar lejano, con menos bruma
+  /* calzada, banquinas, costados */
+  const OFS=[HW+SH,HW+SH+2.5,HW+SH+10,40,130,400,1500];
+  // v182: el campo de los costados YA NO copia la altura del camino hasta 400 m al costado: en una subida con curva eso armaba un "panel" de tierra delante
+  // de la cámara (Hugo). Pasados los 40 m el suelo se aplana hacia el nivel de la cámara y baja de a poco (la altura absoluta es -1,5 a 130 m, -2,5 a 400 m, -3 a 1500 m).
+  const DYF={normal:y=>[0,0,0,0,Math.min(0,-.55*y-.825),Math.min(0,-.85*y-2.125),Math.min(0,-3-y)],water:()=>[-1.1,-1.2,-1.2,-1.2,-1.2,-1.2,-1.2],wall:()=>[1.2,5,10,17,34,70,120],valley:()=>[-.4,-3,-6,-14,-30,-55,-60]};
+  // v184: la altura del suelo en cada vértice sale de la calzada MÁS CERCANA en el plano (no de la del tramo que lo dibuja): en un cambio de sentido o un lazo
+  // el suelo de un tramo caía sobre la calzada de otro (a veces más alto) y la tapaba del todo (Hugo, km 4,29-4,42). Con la altura por posición, todo lo que
+  // está sobre una calzada vale lo de esa calzada (menos 18 cm), y además la calzada, la banquina y las rayas van en una tanda aparte con "polygon offset".
+  const gY=(x,z)=>{ let k=0,bd=1e18; for(let q=0;q<N;q++){const dx=px[q]-x,dz=pz[q]-z,d2=dx*dx+dz*dz;if(d2<bd){bd=d2;k=q;}}
+    const dist=Math.sqrt(bd), s=((x-px[k])*rx[k]+(z-pz[k])*rz[k])>=0?1:-1, dy=DYF[s<0?lT:rT](ys[k]); let y=0;
+    if(dist>OFS[0]){let j=1;while(j<OFS.length-1&&dist>OFS[j])j++;const u=Math.min(1,(dist-OFS[j-1])/(OFS[j]-OFS[j-1]));y=dy[j-1]+(dy[j]-dy[j-1])*u;}
+    return ys[k]+y-(dist<HW+SH+6?.18:.05); };
+  /* v186: infra de Rumbo (puente, túnel, terraplén, desmonte) por muestra, con rampas suaves en los extremos */
+  const IP=new Array(N).fill(0), IT=new Array(N).fill(0), IE=[new Array(N).fill(0),new Array(N).fill(0)], ID=[new Array(N).fill(0),new Array(N).fill(0)];  // lado 0 = izquierda, 1 = derecha
+  let hayInf=false;
+  if(S.infra){ for(let i=0;i<N;i++){ const L=S.infra(Ds+i*G); if(!L)continue; hayInf=true;
+      for(const f of L){ if(f.k==='puente'){ if(!f.lado)IP[i]=Math.max(IP[i],f.h>0?f.h:6); } else if(false)IP[i]=Math.max(IP[i],f.h>0?f.h:6); else if(f.k==='tunel')IT[i]=1;
+        else if(f.k==='terraplen'||f.k==='desmonte'){ const A=f.k==='terraplen'?IE:ID, h=f.h>0?f.h:4; if(f.lado>=0)A[0][i]=Math.max(A[0][i],h); if(f.lado<=0)A[1][i]=Math.max(A[1][i],h); } } } }
+  const suav=(a,r)=>{ const o=new Array(N).fill(0); for(let i=0;i<N;i++){ let s=0,n=0; for(let k=-r;k<=r;k++){ const j=i+k; if(j<0||j>=N)continue; s+=a[j]; n++; } o[i]=s/n; } return o; };
+  if(hayInf){ const t2=suav(IT,8); for(let i=0;i<N;i++)IT[i]=t2[i]; for(const A of [IE,ID])for(let s=0;s<2;s++){ const q=suav(A[s],4); for(let i=0;i<N;i++)A[s][i]=q[i]; } }
+  // v185: la calzada más cercana se busca con una grilla de 16 m (anillos de celdas) y, lejos, con una pasada gruesa (1 de cada 4 muestras): antes era un recorrido de
+  // todas las muestras por cada vértice del terreno (unos 5000 por cuadro).
+  const CB=16, bk=new Map(), cI=v=>Math.floor(v/CB);
+  for(let q=0;q<N;q++){ const key=cI(px[q])*4096+cI(pz[q]); let a=bk.get(key); if(!a){a=[];bk.set(key,a);} a.push(q); }
+  const near=(x,z)=>{ let k=-1,bd=1e18; const cx=cI(x), cz=cI(z);
+    for(let r=0;r<=3&&k<0;r++){ for(let a=-r;a<=r;a++)for(let b=-r;b<=r;b++){ if(Math.max(Math.abs(a),Math.abs(b))!==r)continue; const l=bk.get((cx+a)*4096+(cz+b)); if(!l)continue;
+        for(const q of l){const dx=px[q]-x,dz=pz[q]-z,d2=dx*dx+dz*dz;if(d2<bd){bd=d2;k=q;}} }
+      if(k>=0&&bd>(r*CB)*(r*CB)&&r<3){ /* puede haber una más cerca en el anillo siguiente */ const r2=r+1; for(let a=-r2;a<=r2;a++)for(let b=-r2;b<=r2;b++){ if(Math.max(Math.abs(a),Math.abs(b))!==r2)continue; const l=bk.get((cx+a)*4096+(cz+b)); if(!l)continue; for(const q of l){const dx=px[q]-x,dz=pz[q]-z,d2=dx*dx+dz*dz;if(d2<bd){bd=d2;k=q;}} } } }
+    if(k<0){ for(let q=0;q<N;q+=4){const dx=px[q]-x,dz=pz[q]-z,d2=dx*dx+dz*dz;if(d2<bd){bd=d2;k=q;}} }
+    return [k,bd]; };
+  /* v187: luz y sombras. El sol sale de LUZ.az (rumbo absoluto) a 42° de altura; las sombras son polígonos oscuros (casco convexo del pie y la copa corridos) sobre el suelo */
+  const LZ=S.luz||{az:.55,k:1}, ELV=.74, sunV=[Math.sin(LZ.az)*Math.cos(ELV),Math.sin(ELV),Math.cos(LZ.az)*Math.cos(ELV)];
+  const Sh=[], shOn=LZ.k>.1;
+  const hull=pts=>{ pts=pts.slice().sort((a,b)=>a[0]-b[0]||a[1]-b[1]); const cr=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]); const lo=[]; for(const p of pts){ while(lo.length>=2&&cr(lo[lo.length-2],lo[lo.length-1],p)<=0)lo.pop(); lo.push(p); }
+    const up=[]; for(let i=pts.length-1;i>=0;i--){ const p=pts[i]; while(up.length>=2&&cr(up[up.length-2],up[up.length-1],p)<=0)up.pop(); up.push(p); } lo.pop(); up.pop(); return lo.concat(up); };
+  const offS=h=>[-sunV[0]/sunV[1]*h,-sunV[2]/sunV[1]*h];
+  const gH=(x,z)=>{ const [k,bd]=near(x,z); if(Math.sqrt(bd)<HW+SH+.3)return ys[k]+.1; return gT(x,z,0).p[1]+.14; };
+  const shad=pts=>{ if(!shOn)return; const hh=hull(pts); if(hh.length<3)return; const v=hh.map(p=>[p[0],gH(p[0],p[1]),p[1]]); for(let i=1;i<v.length-1;i++)tri(Sh,v[0],v[i],v[i+1],[.03,.06,.12],1); };
+  const shTree=(x,z,hh)=>{ if(!shOn)return; const o=offS(hh*.6), r=hh*.28, pts=[]; for(let i=0;i<5;i++){ const a=i/5*6.2832; pts.push([x+Math.cos(a)*.35,z+Math.sin(a)*.35]); pts.push([x+o[0]+Math.cos(a)*r,z+o[1]+Math.sin(a)*r]); } shad(pts); };
+  const shBox=(x,z,rr,fx,dep,len,H)=>{ if(!shOn)return; const o=offS(H), pts=[]; for(const a of [-1,1])for(const b of [-1,1]){ const px_=x+rr[0]*a*dep/2+fx[0]*b*len/2, pz_=z+rr[2]*a*dep/2+fx[2]*b*len/2; pts.push([px_,pz_]); pts.push([px_+o[0],pz_+o[1]]); } shad(pts); };
+  /* v191: arroyos y calles cercanas que manda Rumbo (`lin`, por el camino: [d, costado]) pasados a coordenadas del mundo. Agua: cauce excavado (hasta 3,5 m de talud) con una cinta de agua;
+     calles: cintas sobre el suelo (ruta paralela, calle de servicio, bicisenda). S.lin(d0,d1) devuelve [{k,w,p:[d,l,d,l,…]}] ya en el sentido de la marcha (l > 0 = izquierda). */
+  const LNa=[], LNc=[], LCB=32, lhash=new Map(); let hayAgua=false;
+  if(S.lin){ const D1=Ds+(N-1)*G;
+    for(const e of (S.lin(Ds,D1)||[])){ let run=[]; const flush_=()=>{ if(run.length>=2){ (e.k<10?LNa:LNc).push({k:e.k,w:e.w,pts:run}); } run=[]; };
+      for(let j=0;j+1<e.p.length;j+=2){ const D=e.p[j], l=e.p[j+1]; if(D<Ds||D>D1){ flush_(); continue; } const a=atD(D); run.push([a.x-Math.cos(a.b)*l,a.z+Math.sin(a.b)*l]); }
+      flush_(); }
+    for(const e of LNa){ e.dep=Math.min(2.2,.5+Math.min(e.w,10)*.22); for(let j=0;j+1<e.pts.length;j++){ const a=e.pts[j], b=e.pts[j+1];
+        const x0=Math.min(a[0],b[0])-LCB, x1=Math.max(a[0],b[0])+LCB, z0=Math.min(a[1],b[1])-LCB, z1=Math.max(a[1],b[1])+LCB;
+        for(let cx=Math.floor(x0/LCB);cx<=Math.floor(x1/LCB);cx++)for(let cz=Math.floor(z0/LCB);cz<=Math.floor(z1/LCB);cz++){ const kk=cx*4096+cz; let L=lhash.get(kk); if(!L){L=[];lhash.set(kk,L);} L.push([a[0],a[1],b[0],b[1],e]); } }
+      hayAgua=true; } }
+  const aguaD=(x,z)=>{ const L=lhash.get(Math.floor(x/LCB)*4096+Math.floor(z/LCB)); if(!L)return null; let bd=1e18,be=null;
+    for(const s of L){ const dx=s[2]-s[0], dz=s[3]-s[1], l2=dx*dx+dz*dz||1e-9; let u=((x-s[0])*dx+(z-s[1])*dz)/l2; u=u<0?0:u>1?1:u; const qx=s[0]+dx*u-x, qz=s[1]+dz*u-z, d2=qx*qx+qz*qz; if(d2<bd){bd=d2;be=s[4];} }
+    return be?{d:Math.sqrt(bd),e:be}:null; };
+  const gT=(x,z,low)=>{ const [k,bd]=near(x,z);
+    const dist=Math.sqrt(bd), s=((x-px[k])*rx[k]+(z-pz[k])*rz[k])>=0?1:-1, dy=DYF[s<0?lT:rT](ys[k]); let y=0, agua=false;
+    const cq=hayCO?CO[k]:null;
+    if(cq&&dist>OFS[0]){ const H=cq.h[s<0?0:1], O=cq.off; let hh;                                            // v193: ladera real
+      if(dist<=O[0]) hh=H[0]*(dist-OFS[0])/Math.max(.5,O[0]-OFS[0]);
+      else if(dist>=O[O.length-1]) hh=H[H.length-1];
+      else { let j=1; while(j<O.length-1&&dist>O[j])j++; const u=(dist-O[j-1])/(O[j]-O[j-1]); hh=H[j-1]+(H[j]-H[j-1])*u; }
+      if(cq.e+hh<=.8&&cq.agua[s<0?0:1]){ hh=Math.max(-cq.e,-60); agua=true; }
+      y=hh*CSX; }
+    else if(dist>OFS[0]){let j=1;while(j<OFS.length-1&&dist>OFS[j])j++;const u=Math.min(1,(dist-OFS[j-1])/(OFS[j]-OFS[j-1]));y=dy[j-1]+(dy[j]-dy[j-1])*u;}
+    // una zanja suave junto a la calzada (-0,55 m a 4 m, 0 a 12 m): los triángulos de 3 m que cruzan la calzada interpolan alturas de vértices que eligieron tramos distintos y,
+    // en una pendiente, podían quedar por encima del asfalto (una cuña de pasto/arena sobre el camino)
+    if(hayMR&&MR[k]&&!agua){ const r=MR[k][s<0?0:1];                                                                 // v209: mar lejano: la costa baja en 80 m
+      // la tierra baja de a poco hasta la costa (desde 40 m, o desde donde termina la ladera real de `cost`): con un escalón al final, la orilla tapaba el mar
+      const r0=Math.min(r-60,hayCO?180:40);
+      if(r>0&&dist>r0){ const u=Math.min(1,(dist-r0)/Math.max(1,r-r0)), sm=u*(2-u), yM=Math.max(-eAt(k),-60)*CSX; y=y+(yM-y)*sm; if(u>=1){ y=yM; agua=true; } } }
+    const zan=dist<HW+SH?.55:(dist<12?.55*(12-dist)/(12-HW-SH):0);
+    let yi=0;
+    if(hayInf){ const e=dist-(HW+SH), si=s<0?0:1;
+      if(IT[k]>0) yi+=15*IT[k]*(dist<HW+SH+8?1:Math.max(0,1-(dist-HW-SH-8)/30));                                         // cerro sobre el túnel
+      if(IP[k]>0) yi-=IP[k]*(e<2?1:Math.max(0,1-(e-2)/22));                                                                // el suelo cae bajo el puente
+      if(IE[si][k]>0&&e>0) yi-=Math.min(IE[si][k],e*.5)*Math.min(1,IE[si][k]/1);                                         // terraplén: talud 1:2
+      if(ID[si][k]>0&&e>0) yi+=Math.min(ID[si][k],e*.5);                                                                    // desmonte
+    }
+    if(hayAgua&&dist>HW+SH){ const q=aguaD(x,z); if(q){ const ee=q.d-q.e.w/2; if(ee<3.5){ const u=ee<=0?1:1-ee/3.5, pr=u*u*(3-2*u); yi-=q.e.dep*pr*Math.min(1,(dist-HW-SH)/2); } } }   // cauce (no corta la calzada)
+    return {p:[x,ys[k]+y-.05-zan-low+yi,z],k,dist,s,agua}; };
+  // v208: altura del suelo SIN escalones para el dron: gT toma la altura de la muestra del camino más cercana (cada 4 m), y en una subida eso da
+  // un serrucho que el dron copiaba (Hugo, 30-nov, video en la vista previa: "la imagen tiene saltos", uno cada 4 m). Acá la base del camino se interpola a lo largo.
+  const gHc=(x,z)=>{ const r=gT(x,z,0), k=r.k; let u=((x-px[k])*Math.sin(bs[k])+(z-pz[k])*Math.cos(bs[k]))/G; u=u<-1?-1:u>1?1:u;
+    const j=u>=0?Math.min(N-1,k+1):Math.max(0,k-1); return r.p[1]+(ys[j]-ys[k])*Math.abs(u); };
+  const colTerreno=(a,b)=>{ const k=a.k, s=(a.s+b.s)>=0?1:-1, dist=(a.dist+b.dist)/2, T=s<0?lT:rT; if(!GC[k])GC[k]=gk(k); const gc=GC[k][s<0?0:1];
+    const cq=hayCO?CO[k]:null;
+    if(hayMR&&a.agua&&b.agua&&dist>OFS[0]) return mix(wcol,wnear,dist<60?.4:0);                                    // v209: mar lejano
+    if(cq&&dist>OFS[0]){ if(a.agua&&b.agua) return mix(wcol,wnear,dist<60?.4:0);                                // v193: color de la foto satelital, cerca y lejos
+      const si=s<0?0:1, cn=cq.c?cq.c[si][0]:gc, cf=cq.c?cq.c[si][1]:gc, u=Math.max(0,Math.min(1,(dist-20)/90)); let c=mix(cn,cf,u);
+      const st=Math.abs(a.p[1]-b.p[1])/Math.max(.5,Math.hypot(a.p[0]-b.p[0],a.p[2]-b.p[2]));                      // muy empinado: tierra y roca del corte
+      if(st>.9) c=mix(c,[.5,.44,.37],Math.min(.7,(st-.9)*.8));
+      return tone(c,1-.1*Math.min(1,dist/180)); }
+    if(T==='water')return dist<OFS[1]?mix(gc,[.8,.74,.55],.6):mix(wcol,wnear,dist<40?.5:0);
+    if(T==='wall'){ const roca=tone(mix([.54,.49,.43],[.27,.24,.2],Math.min(1,dist/400)),1);
+      if(vegW){ const u=Math.max(0,Math.min(1,(dist-HW-SH-.5)/2.5)); return mix(roca,tone(mix(gc,[.15,.29,.15],.45),1-.14*Math.min(1,dist/300)),u*.95); }   // v198: cornisa con monte: un corte de roca junto al camino y la ladera cubierta
+      return roca; }
+    if(T==='valley')return mix(gc,[.31,.42,.34],Math.min(1,dist/130));
+    return tone(gc,1-.16*Math.min(1,dist/130)); };
+  const gk=i=>{ const dd=Ds+i*G, g=gs?gs(dd):null;
+    if(LDm&&typeof landColSuelo==='function'){ const lm=landEn(LDm,dd,false); return [0,1].map(s=>col(landColSuelo(lm.c[s],g?(s?g.R:g.L):null,sc))); }
+    return g?[col(g.L),col(g.R)]:[gcol,gcol]; };
+  const GC=[], R=[], LM=[], VL=[], HWi=[];
+  const qR=(a,b,c,d,k)=>quad(R,a,b,c,d,k,1);          // v187: calzada con la normal siempre hacia arriba (si no, cada tramo de 4 m cambia de tono con la pendiente y parece un escalón)
+  for(let i=0;i<N;i++){ const dd=Ds+i*G; let h=HW, lm=null, vl=null;
+    if(LDm){ lm=landEn(LDm,dd,false); vl=landVia(lm.v,sc.asphalt); h=Math.max(1.4,Math.min(5.5,landAncho(LDm,dd,HW))); }
+    LM.push(lm); VL.push(vl); HWi.push(h); }
+  for(let i=0;i<N-1;i++){
+    const dd=Ds+i*G, g=gs?gs(dd):null, gL=g?col(g.L):gcol, gR=g?col(g.R):gcol, band=1;
+    const h0=HWi[i], h1=HWi[i+1], vl=VL[i], acol=vl&&vl.unp?col(vl.col):asf, GCi=LDm?(GC[i]||(GC[i]=gk(i))):[gL,gR];
+    qR(P(i,-h0),P(i,h0),P(i+1,h1),P(i+1,-h1),tone(acol,band));
+    for(const sg of [-1,1]){
+      const cq=hayCO?CO[i]:null, gc=cq&&cq.c?mix(cq.c[sg<0?0:1][0],[.46,.44,.4],.45):GCi[sg<0?0:1], ver=LDm&&landHayVereda(vl,LM[i],sg<0?0:1);   // v193: banquina con el color del costado real
+      qR(P(i,sg*h0),P(i,sg*(HW+SH)),P(i+1,sg*(HW+SH)),P(i+1,sg*h1),tone(gc,.8)); // banquina
+      if(ver){ qR(P(i,sg*(h0+.25),.1),P(i,sg*(h0+2.2),.1),P(i+1,sg*(h1+2.2),.1),P(i+1,sg*(h1+.25),.1),[.74,.73,.7]);       // vereda
+        qR(P(i,sg*h0,.0),P(i,sg*(h0+.25),.0),P(i+1,sg*(h1+.25),.0),P(i+1,sg*h1,.0),[.62,.61,.58]); }                        // cordón
+    }
+    if(hayInf){ const pu=IP[i]>0&&IP[i+1]>0, tu=IT[i]>.9&&IT[i+1]>.9;
+      if(pu){ for(const sg of [-1,1]){ quad(A,P(i,sg*h0,0),P(i+1,sg*h1,0),P(i+1,sg*h1,1.05),P(i,sg*h0,1.05),[.66,.66,.63]);                 // baranda
+          quad(A,P(i,sg*h0,0),P(i+1,sg*h1,0),P(i+1,sg*h1,-1.0),P(i,sg*h0,-1.0),[.45,.45,.43]); }                                       // cara del tablero
+        quad(A,P(i,-h0,-1.0),P(i,h0,-1.0),P(i+1,h1,-1.0),P(i+1,-h1,-1.0),[.38,.38,.37]);
+        if(Math.round((Ds+i*G)/G)%5===0){ const c=P(i,0,-IP[i]/2-.5); obox(A,c,[rx[i],0,rz[i]],[0,1,0],[Math.sin(bs[i]),0,Math.cos(bs[i])],h0*2-.6,IP[i]-1,.9,[.52,.52,.5]); } }   // pila
+      if(tu){ const H=5.2; for(const sg of [-1,1])quad(A,P(i,sg*(h0+.5),0),P(i+1,sg*(h1+.5),0),P(i+1,sg*(h1+.5),H),P(i,sg*(h0+.5),H),[.56,.56,.54]);
+        quad(A,P(i,-(h0+.8),H),P(i,h0+.8,H),P(i+1,h1+.8,H),P(i+1,-(h1+.8),H),[.27,.27,.3]);
+        if(i%3===0)obox(A,P(i,0,H-.12),[rx[i],0,rz[i]],[0,1,0],[Math.sin(bs[i]),0,Math.cos(bs[i])],.5,.1,1.2,[1,.95,.7]); }
+      if(IT[i]>.9&&IT[i+1]>.9&&!(i>0&&IT[i-1]>.9)){ const H=5.2; obox(A,P(i,0,H+.7),[rx[i],0,rz[i]],[0,1,0],[Math.sin(bs[i]),0,Math.cos(bs[i])],2*(h0+1.4),1.4,1.2,[.5,.5,.48]); }   // dintel de la boca
+    }
+    if((!vl||vl.linea)&&SS[i]<240&&Math.floor(dd/8)%2===0)qR(P(i,-.07,.03),P(i,.07,.03),P(i+1,.07,.03),P(i+1,-.07,.03),[.95,.93,.78]);   // raya central
+    if(!vl||!vl.unp)for(const sg of [-1,1])qR(P(i,sg*(h0-.35),.03),P(i,sg*(h0-.2),.03),P(i+1,sg*(h1-.2),.03),P(i+1,sg*(h1-.35),.03),[.9,.9,.88]);
+  }
+  /* terreno: grilla FIJA en el mundo en 4 niveles (celdas de 3, 12, 48 y 192 m); la altura de cada vértice sale de la calzada más cercana */
+
+  const LVL=[[3,24],[12,20],[48,16],[192,16]];
+  let prev=null;
+  for(let L=0;L<LVL.length;L++){
+    const [cs,hh]=LVL[L], n=2*hh, ox=Math.floor(Cx/cs)*cs-hh*cs, oz=Math.floor(Cz/cs)*cs-hh*cs, V=[], low=0.22*L;
+    for(let iz=0;iz<=n;iz++)for(let ix=0;ix<=n;ix++){const x=ox+ix*cs-Cx, z=oz+iz*cs-Cz; V.push(gT(x,z,low));}
+    for(let iz=0;iz<n;iz++)for(let ix=0;ix<n;ix++){
+      const x0=ox+ix*cs-Cx, z0=oz+iz*cs-Cz;
+      if(prev&&x0>=prev.x0&&x0+cs<=prev.x1&&z0>=prev.z0&&z0+cs<=prev.z1)continue;     // ya lo cubre el nivel de adentro
+      const v00=V[iz*(n+1)+ix],v10=V[iz*(n+1)+ix+1],v11=V[(iz+1)*(n+1)+ix+1],v01=V[(iz+1)*(n+1)+ix];
+      const c=colTerreno(v00,v11); quad(hayMR&&v00.agua&&v11.agua?AW:A,v00.p,v01.p,v11.p,v10.p,c,.8);
+    }
+    prev={x0:ox-Cx,x1:ox+n*cs-Cx,z0:oz-Cz,z1:oz+n*cs-Cz};
+  }
+  /* suelo grande: lo que queda más allá de 400 m a los costados (agua del lado del agua) */
+  const minCO=hayCO?Math.min(0,...CO.filter(Boolean).map(q=>Math.min(...q.h[0],...q.h[1],-q.e)))*CSX:0;   // v193: el piso de abajo va debajo de la barranca más honda
+  const c0=at(0), yb=Math.min(-3,Math.min(...ys)-3+minCO,hayMR?-Math.min(60,eAt(Math.max(0,Math.min(N-1,Math.round((d-Ds)/G)))))*CSX-.3:0), BIG=6000, fwd=[Math.sin(c0.b),Math.cos(c0.b)], rgt=[c0.rx,c0.rz];
+  const big=(sg,c,arr)=>{const o0=sg*350,o1=sg*BIG;quad(arr||A,[rgt[0]*o0-fwd[0]*BIG,yb,rgt[1]*o0-fwd[1]*BIG],[rgt[0]*o1-fwd[0]*BIG,yb,rgt[1]*o1-fwd[1]*BIG],[rgt[0]*o1+fwd[0]*BIG,yb,rgt[1]*o1+fwd[1]*BIG],[rgt[0]*o0+fwd[0]*BIG,yb,rgt[1]*o0+fwd[1]*BIG],c);};
+  const mC=hayMR?MR[Math.max(0,Math.min(N-1,Math.round((d-Ds)/G)))]:null;                                       // v209: el fondo lejano del lado del mar, de agua
+  const ladoC=(si,T)=>mC&&mC[si]>0?wcol:(hayCO&&CO[0]&&CO[0].c?tone(CO[0].c[si][1],.92):(T==='water'?wcol:(T==='valley'?[.25,.36,.3]:tone(gcol,.9))));
+  for(const [sg,si,T] of [[-1,0,lT],[1,1,rT]]){ if(mC&&mC[si]>0) big(sg,wcol,AW); else big(sg,ladoC(si,T)); }
+  quad(A,[-BIG,yb,-BIG],[BIG,yb,-BIG],[BIG,yb,BIG],[-BIG,yb,BIG],hayCO&&CO[0]&&CO[0].c?tone(CO[0].c[1][1],.8):tone(gcol,.88)); // por debajo, por si algún hueco
+  /* árboles, casas, rocas */
+
+  /* v185: costados REALES de Rumbo (`land`, cada 25 m): casas, edificios y galpones con su altura, cuadras sintéticas en la ciudad, árboles, faroles y veredas.
+     Es la misma lógica que `landDecorFranja` (2D), pero con cajas 3D sobre el terreno. */
+  const dec0=sc.decor||'trees';
+  /* v197: el decorado de cada lugar sale del escenario de ese lugar (S.scFn), no del de la cámara, y en los cambios de tramo
+     se mezcla: cada planta toma el escenario de un punto corrido hasta ±MEZ m (borde gradual, como un ecotono). */
+  const MEZ=55, decAt=(dd,key)=>{ if(!S.scFn) return dec0; const q=S.scFn(dd+(hash(key)-.5)*2*MEZ); return (q&&q.decor)||dec0; };
+  /* v200: barrio en el monte: Rumbo dice "barrio" (uso 1) pero la foto satelital de ese costado es verde → casas espaciadas entre los árboles,
+     no la cuadra de casas pegadas */
+  const subVerde=(dd,si)=>{ if(!hayCO) return false; const q=CO[Math.max(0,Math.min(N-1,Math.round((dd-Ds)/G)))]; if(!q||!q.c) return false;
+    const v=c=>c&&c[1]>c[0]*1.08&&c[1]>c[2]*1.05; return v(q.c[si][0])||v(q.c[si][1]); };
+  const vegC=c=>c===0||c===4||c===5||c===6||c===7||c===8||c===12;
+  const vegE=(c,dd,key)=>vegC(c)&&!!VEGL[decAt(dd,key)];   // v196: con escenario Yungas, el monte de los costados lo pone el escenario (no el uso del suelo de Rumbo)
+  function landGL(){
+    const STEP=12.5, sur=!!LDm.sur, SKIP=s=>{ const T=s<0?lT:rT; return T!=='normal'; };
+    const arbol=(x,y,z,hh,tipo,r)=>{ const trunk=[.30,.21,.14]; shTree(x,z,hh); const [wx1,wz1]=sway(x,z,hh,.8), [wx2,wz2]=sway(x,z,hh,1), [wx0,wz0]=sway(x,z,hh,.5);
+      if(tipo==='lenga'){ const leaf=mix([.20,.40,.16],[.78,.45,.14],r<.3?.8:r*.3); obox(A,[x,y+hh*.15,z],[1,0,0],[0,1,0],[0,0,1],.3,hh*.3,.3,trunk); cone(A,x,y+hh*.25,z,hh*.3,hh*.75,leaf,7,wx2,wz2); return; }
+      if(tipo==='pino'){ const leaf=mix([.1,.3,.16],[.18,.42,.2],r); obox(A,[x,y+hh*.1,z],[1,0,0],[0,1,0],[0,0,1],.3,hh*.2,.3,trunk);
+        cone(A,x,y+hh*.12,z,hh*.2,hh*.5,leaf,7,wx0,wz0); cone(A,x+wx0*.6,y+hh*.4,z+wz0*.6,hh*.16,hh*.42,tone(leaf,1.08),7,wx1-wx0*.6,wz1-wz0*.6); cone(A,x+wx1*.7,y+hh*.62,z+wz1*.7,hh*.11,hh*.38,tone(leaf,1.14),7,wx2-wx1*.7,wz2-wz1*.7); return; }
+      const leaf=mix([.15,.4,.18],[.3,.52,.2],r); obox(A,[x,y+hh*.22,z],[1,0,0],[0,1,0],[0,0,1],.35,hh*.44,.35,trunk);
+      cone(A,x,y+hh*.3,z,hh*.34,hh*.4,leaf,8,wx0,wz0); cone(A,x+wx0*.7,y+hh*.55,z+wz0*.7,hh*.26,hh*.38,tone(leaf,1.08),8,wx1-wx0*.7,wz1-wz0*.7); };
+    const gYat=(x,z)=>gT(x,z,0).p[1];
+    for(let kc=Math.floor((d-BK-2)/STEP);kc<=Math.floor((d+340)/STEP);kc++){
+      const dd=kc*STEP, s0=dd-d; if(s0<-BK||s0>340) continue;   // v204: BK = cuánto se ve hacia atrás (más con frontal y dron)
+      { const ii=Math.max(0,Math.min(N-1,Math.round((dd-Ds)/G))); if(hayInf&&(IT[ii]>.2||IP[ii]>0)) continue; }
+      const lm=landEn(LDm,dd,false), vl=landVia(lm.v,sc.asphalt), w=at(s0), hwi=Math.max(1.4,Math.min(5.5,landAncho(LDm,dd,HW)));
+      for(const side of [-1,1]){
+        const s=side<0?0:1, seed=kc*1.37+side*0.71+lm.q*0.013; if(SKIP(side)) continue;
+        const ver=landHayVereda(vl,lm,s), borde=hwi+(ver?2.2:0.6);
+        let bb=lm.b[s], sint=false;
+        if(!bb&&lm.c[s]===1&&subVerde(dd,s)){ const r=landHash(seed*4.7), r2=landHash(seed*8.3), r3=landHash(seed*2.9);   // v200: barrio en el monte
+          if(kc%2===0&&r<.62){ casaGL(s0,side,'normal',r2,r,r3); continue; }
+          if(VEGL[decAt(dd,kc*3.17+side*.53)]) continue;                                    // el monte lo pone el escenario (Yungas, pinos)
+          for(const [o,f] of [[14,0.41],[4,0.77]]){ const rr=landHash(seed*f+o); if(rr<.25) continue; const x=w.x+w.rx*side*(borde+3+o+5*rr), z=w.z+w.rz*side*(borde+3+o+5*rr);
+            arbol(x,gYat(x,z),z,(sur?8:9)+7*rr,sur?'lenga':rr>.55?'pino':'hoja',rr); }
+          continue; }
+        if(!bb&&landUrbano(vl,lm.c[s])){ const r=landHash(seed*5.3), r2=landHash(seed*9.7), com=lm.c[s]===2;
+          const k=com?(r<0.55?2:r<0.8?1:0):(r<0.12?1:0), lv=k===1?3+Math.floor(r2*6):k===2?1+Math.floor(r2*2):(r2>0.7?2:1); bb=k<<5|lv; sint=true; }
+        if(bb){
+          const k=bb>>5, lv=Math.max(1,bb&31), r1=landHash(seed*3.1), r2=landHash(seed*7.7), len=[9,16,12,22,18][k]*(0.8+0.45*r1), dep=[9,13,12,16,15][k], fl=k===2?3.6:k===3?4.5:3,
+            Hh=Math.min(90,k===3?Math.max(4.5,lv*fl):lv*fl+(k===0?0:0.4));
+          const dist=sint?borde+0.4+landHash(seed*3.9)*2.5+dep/2:lm.dist[s], lat=Math.max(borde+0.3,dist-dep/2);
+          if(!(sint||kc%2===0||((lm.c[s]===1||lm.c[s]===2)&&landEn(LDm,dd+STEP,false).b[s]))) continue;
+          const wc=at(s0+len/2), o=side*(lat+dep/2), x=wc.x+wc.rx*o, z=wc.z+wc.rz*o, gy=gYat(x,z)-.3;
+          const pick=a=>a[Math.floor(r2*a.length)%a.length];
+          const wall=col(k===0?pick(sur?LAND_COL.casaSur:LAND_COL.casa):k===1?pick(LAND_COL.edif):k===2?pick(LAND_COL.casa):k===3?pick(LAND_COL.galpon):pick(LAND_COL.publico));
+          const rr=[wc.rx,0,wc.rz], fx=[Math.sin(wc.b),0,Math.cos(wc.b)];
+          obox(A,[x,gy+Hh/2+.3,z],rr,[0,1,0],fx,dep,Hh+.3,len,wall); shBox(x,z,rr,fx,dep,len,Hh+(k===0?1.2:0));
+          if(k===0||k===3){      // techo a dos aguas: la cumbrera va a lo largo del camino
+            const rh=k===0?2.6:1.8, rc=col(k===3?'#8b9096':pick(sur?LAND_COL.techoSur:LAND_COL.techo)), yb=gy+Hh+.3, hd=dep/2+.4, hl=len/2;
+            const Pq=(l,f,yy)=>[x+rr[0]*l+fx[0]*f,yy,z+rr[2]*l+fx[2]*f];
+            quad(A,Pq(-hd,-hl,yb),Pq(-hd,hl,yb),Pq(0,hl,yb+rh),Pq(0,-hl,yb+rh),tone(rc,1.0));
+            quad(A,Pq(hd,hl,yb),Pq(hd,-hl,yb),Pq(0,-hl,yb+rh),Pq(0,hl,yb+rh),tone(rc,.82));
+            tri(A,Pq(-hd+.4,-hl,yb),Pq(hd-.4,-hl,yb),Pq(0,-hl,yb+rh),tone(wall,.92)); tri(A,Pq(hd-.4,hl,yb),Pq(-hd+.4,hl,yb),Pq(0,hl,yb+rh),tone(wall,.92));
+          } else obox(A,[x,gy+Hh+.65,z],rr,[0,1,0],fx,dep+.2,.5,len+.2,tone(wall,.7));
+          // ventanas de la cara que da al camino: una banda oscura por piso
+          const vid=k===3?[.36,.38,.4]:[.3,.42,.5], pisos=k===3?1:Math.min(lv,30);
+          for(let f=0;f<pisos;f++){ const v0=f*fl+(k===2&&f===0?.3:.9), v1=f*fl+(k===2&&f===0?2.8:k===3?3.2:2.2);
+            const pf=(a,yy)=>[x+rr[0]*(side*-1)*(dep/2+.04)+fx[0]*a,gy+.3+yy,z+rr[2]*(side*-1)*(dep/2+.04)+fx[2]*a];
+            quad(A,pf(-len*.46,v0),pf(len*.46,v0),pf(len*.46,v1),pf(-len*.46,v1),vid); }
+          continue;
+        }
+        const c=lm.c[s], r=landHash(seed), ox=side*(borde+2+6*landHash(seed*1.9));
+        if(vl&&(vl.farol||vl.calle&&landUrbano(vl,c))&&kc%3===0&&(side>0)===(kc%2===0)){
+          const x=w.x+w.rx*side*(borde-.4), z=w.z+w.rz*side*(borde-.4), y=gYat(x,z); obox(A,[x,y+3.5,z],[1,0,0],[0,1,0],[0,0,1],.16,7,.16,[.29,.31,.33]); obox(A,[x,y+7,z],[1,0,0],[0,1,0],[0,0,1],.5,.18,.3,[.9,.9,.8]); }
+        if(!landUrbano(vl,c)&&vegE(c,dd,kc*3.17+side*.53)) continue;
+        if(!c) continue;
+        const at1=(o)=>{ const x=w.x+w.rx*side*o, z=w.z+w.rz*side*o; return [x,gYat(x,z),z]; };
+        if(c===7){ for(const [o,f] of [[11,0.37],[5.5,0.71],[0,0.13]]){ const rr=landHash(seed*f+o), [x,y,z]=at1(borde+2+6*landHash(seed*1.9)+o+3*rr); arbol(x,y,z,(sur?8:9)+7*rr,sur?'lenga':rr>.55?'pino':'hoja',rr); } }
+        else if(c===4){ if(r<.55){ const [x,y,z]=at1(borde+2+3*r); arbol(x,y,z,6+5*r,sur?'lenga':r<.2?'pino':'hoja',r); } }
+        else if(c===6){ if(sur){ if(r>.55){ const [x,y,z]=at1(borde+3); cone(A,x,y,z,1.2,1.6,mix([.55,.5,.28],[.45,.45,.25],r),6); } } else if(r>.85){ const [x,y,z]=at1(borde+6+10*r); arbol(x,y,z,6+3*r,'hoja',r); } }
+        else if(c===8){ const [x,y,z]=at1(borde+3); cone(A,x,y,z,1.0,.9,r>.5?[.31,.35,.2]:[.36,.4,.22],6); }
+        else if(c===10){ if(r>.35){ const [x,y,z]=at1(borde+3+4*r), hh=1.2+1.5*r; cone(A,x,y,z,hh*.9,hh,mix([.5,.46,.4],[.4,.37,.32],r),5); } }
+        else if(c===1||c===2){ if(r<.4){ const [x,y,z]=at1(borde+1); arbol(x,y,z,5+3*r,'hoja',r); } }
+      }
+    }
+  }
+  const dec=dec0;
+  if(LNa.length||LNc.length){
+    const cinta=(pts,w,y0,k,agua)=>{ let prev=null;
+      for(let j=0;j<pts.length;j++){ const a=pts[Math.max(0,j-1)], b=pts[Math.min(pts.length-1,j+1)]; let tx=b[0]-a[0], tz=b[1]-a[1]; const L=Math.hypot(tx,tz)||1; tx/=L; tz/=L; const nx=-tz, nz=tx, c=pts[j];
+        const [kk,bd]=near(c[0],c[1]); if(Math.sqrt(bd)<HW+SH+.4){ prev=null; continue; }       // sobre la calzada: no se dibuja (alcantarilla o debajo del puente)
+        const yc=gT(c[0],c[1],0).p[1];
+        const y=agua?yc+y0:yc+.1, h=w/2;
+        const v=[[c[0]-nx*h,y,c[1]-nz*h],[c[0]+nx*h,y,c[1]+nz*h]];
+        if(prev){ quad(R,prev[0],prev[1],v[1],v[0],k,1); } prev=v; } };
+    for(const e of LNa){ const nw=mix(wcol,wnear,.35); cinta(e.pts,e.w+1.6,e.dep*.4,tone(nw,wet?.85:1),true); }
+    for(const e of LNc){ const k=e.k===10?tone(asf,1.05):e.k===11?mix(asf,gcol,.12):e.k===12?[.6,.5,.36]:[.72,.7,.65]; cinta(e.pts,e.w,0,k,false); } }
+  /* v199: casa dispersa en un claro del monte, retirada del camino, con entrada de tierra; estilo según la zona (S.estilo):
+     sur = chapa de colores, piedra = muros de piedra y pizarra (Pirineos), teja = paredes claras y tejas */
+  const casaGL=(s,sg,T,h1,h2,h3)=>{
+    const est=S.estilo||(LDm&&LDm.sur?'sur':'teja'), lat=HW+SH+10+h2*18, w0=at(s); if(!w0) return;
+    const rr=[w0.rx,0,w0.rz], fx=[Math.sin(w0.b),0,Math.cos(w0.b)], cx=w0.x+w0.rx*sg*lat, cz=w0.z+w0.rz*sg*lat;
+    const len=8+h3*5, dep=7+h1*3, pisos=est==='piedra'?(h3>.4?2:1):(h3>.75?2:1), Hh=pisos*2.9;
+    let gy, base=.3; if(hayCO){ const q=gT(cx,cz,0); if(q.agua) return; gy=q.p[1]; base=4; } else if(T!=='normal'){ gy=gY(cx,cz); base=4; } else gy=w0.y-.05;
+    const pk=a=>a[Math.floor(h2*97)%a.length];
+    const wall=est==='sur'?col(pk(LAND_COL.casaSur)):est==='piedra'?pk([[.62,.58,.52],[.56,.53,.48],[.68,.63,.55]]):pk([[.93,.9,.84],[.96,.93,.86],[.86,.78,.66],[.9,.84,.74]]);
+    const roof=est==='sur'?col(pk(LAND_COL.techoSur)):est==='piedra'?[.27,.28,.3]:pk([[.66,.3,.2],[.6,.27,.18],[.7,.36,.24]]);
+    obox(A,[cx,gy+(Hh-base)/2+.3,cz],rr,[0,1,0],fx,dep,Hh+base,len,wall); shBox(cx,cz,rr,fx,dep,len,Hh+2);
+    const rh=est==='piedra'?2.1:2.6, yb=gy+Hh+.3, hd=dep/2+.5, hl=len/2+.3, Pq=(l,f,yy)=>[cx+rr[0]*l+fx[0]*f,yy,cz+rr[2]*l+fx[2]*f];
+    quad(A,Pq(-hd,-hl,yb),Pq(-hd,hl,yb),Pq(0,hl,yb+rh),Pq(0,-hl,yb+rh),tone(roof,1)); quad(A,Pq(hd,hl,yb),Pq(hd,-hl,yb),Pq(0,-hl,yb+rh),Pq(0,hl,yb+rh),tone(roof,.8));
+    tri(A,Pq(-hd+.5,-hl+.3,yb),Pq(hd-.5,-hl+.3,yb),Pq(0,-hl+.3,yb+rh),tone(wall,.9)); tri(A,Pq(hd-.5,hl-.3,yb),Pq(-hd+.5,hl-.3,yb),Pq(0,hl-.3,yb+rh),tone(wall,.9));
+    if(est!=='teja'||h1>.5){ const ch=Pq(-sg*dep*.2,len*.25,yb); obox(A,[ch[0],yb+rh*.8,ch[2]],rr,[0,1,0],fx,.7,rh*1.4,.7,est==='sur'?[.6,.6,.62]:tone(wall,.8)); }   // chimenea
+    const pf=(a,yy)=>[cx+rr[0]*(-sg)*(dep/2+.04)+fx[0]*a,gy+.3+yy,cz+rr[2]*(-sg)*(dep/2+.04)+fx[2]*a];
+    for(let f=0;f<pisos;f++){ const v0=f*2.9+.9, v1=f*2.9+2.2; for(const a of [-len*.3,len*.1,len*.32]) quad(A,pf(a-.6,v0),pf(a+.6,v0),pf(a+.6,v1),pf(a-.6,v1),[.25,.32,.38]); }
+    if(est==='piedra'&&pisos>1) obox(A,[cx-sg*rr[0]*(dep/2+.6),gy+3.3,cz-sg*rr[2]*(dep/2+.6)],rr,[0,1,0],fx,1.2,.25,len*.7,[.42,.28,.17]);   // balcón de madera
+    if(T==='normal'&&!hayCO){ const ent=(l,f)=>[w0.x+w0.rx*sg*l+fx[0]*f,w0.y-.02,w0.z+w0.rz*sg*l+fx[2]*f];                      // entrada de tierra hasta el camino
+      quad(A,ent(HW+SH,-1.4),ent(HW+SH,1.4),ent(lat-dep/2,1.4),ent(lat-dep/2,-1.4),[.55,.49,.4]);
+      if(h1>.55){ const cp=ent(lat-dep/2-3,len*.25), cc=pk([[.75,.12,.1],[.85,.85,.86],[.2,.3,.5],[.15,.15,.16]]); obox(A,[cp[0],cp[1]+.7,cp[2]],rr,[0,1,0],fx,1.8,1.1,4.2,cc); obox(A,[cp[0],cp[1]+1.45,cp[2]],rr,[0,1,0],fx,1.6,.6,2.2,tone(cc,.6)); } }
+  };
+  if(LDm){ landGL(); }
+  if(S.scFn||(!LDm||dec==='yungas')&&dec!=='waves'&&dec!=='stands'){
+    for(let kc=Math.floor((d-BK)/14);kc<=Math.floor((d+330)/14);kc++)for(const sg of [-1,1]){
+      const T=sg<0?lT:rT; if(T==='water')continue;
+      const dec=decAt(kc*14+7,kc*3.17+sg*.53); if(dec==='waves'||dec==='stands') continue;
+      const cqC=S.scFn?S.scFn(kc*14+7+(hash(kc*1.91+sg)-.5)*2*MEZ):sc, conCasa=!!(cqC&&cqC.casas)&&hash(kc*4.13+sg*2.7)<.3&&hash((kc-1)*4.13+sg*2.7)>=.3;   // v199: casas dispersas (nunca dos en celdas seguidas del mismo lado)
+      if(T!=='normal'&&!VEGW[dec]&&!conCasa) continue;                                                // v198: en la pared y el barranco de una cornisa, solo monte (yungas, bosque, pinar)
+      if(LDm&&T==='normal'){ if(!VEGL[dec]&&!conCasa) continue; const lm=landEn(LDm,kc*14+7,false), sI=sg<0?0:1; if(lm.b[sI]||!(vegC(lm.c[sI])&&!landUrbano(landVia(lm.v,sc.asphalt),lm.c[sI])||lm.c[sI]===1&&subVerde(kc*14+7,sI))) continue; }   // v196: casas, agua, arena o roca de Rumbo mandan
+      const h1=hash(kc*2+(sg>0?1:0)), h2=hash(kc*7.31+sg), h3=hash(kc*3.7+sg*5);
+      const s=kc*14+7-d; if(s<-BK+2||s>330)continue;
+      if(conCasa){ casaGL(s,sg,T,h1,h2,h3); continue; }
+      const dens=(dec==='casas'||dec==='buildings')?.55:(dec==='estepa'?.25:dec==='yungas'?.97:dec==='lengas'?.93:.78); if(h1>dens)continue;
+      const o=sg*(T==='wall'?HW+SH+9+h2*45:T==='valley'?HW+SH+6+h2*40:HW+SH+(dec==='yungas'?2.5:4)+h2*(dec==='casas'||dec==='buildings'?22:dec==='yungas'||dec==='lengas'?18:30)), w=at(s), x=w.x+w.rx*o, z=w.z+w.rz*o; let y=w.y, dk=dec;
+      const enLadera=!hayCO&&T!=='normal'; if(enLadera) y=gY(x,z)-.1;                                // v198: sobre la ladera de la cornisa (arriba o abajo del camino)
+      if(hayCO){ const q=gT(x,z,0); if(q.agua)continue; y=q.p[1]+.05;                                              // v193: sobre la ladera real, no a la altura del camino
+        const cq=CO[q.k], cc=cq&&cq.c?cq.c[sg<0?0:1][0]:null, verde=cc&&cc[1]>cc[0]*1.08&&cc[1]>cc[2]*1.05;     // y según la foto: verde = árboles; si no, lo del escenario sin árboles
+        if(cc) dk=verde?(dk==='lengas'||dk==='nieve'||dk==='yungas'||dk==='pinar'?dec:'trees'):(dk==='trees'||dk==='lengas'||dk==='yungas'||dk==='pinar'?'rocks':dec); }
+      if(dk==='lengas'&&T!=='x'){   /* v201: bosque de lengas: árboles altos de copa en pisos achatados (Nothofagus), tres por celda; algunos ya rojizos */
+        const P_=[[0,0,h3],[sg*(4+7*h2),5,hash(kc*9.7+sg)],[sg*(-2+5*h1),-4.5,hash(kc*5.3-sg)]];
+        for(const [dl,df,rr] of P_){ const ww=at(s+df); if(!ww)continue; const px_=ww.x+ww.rx*(o+dl), pz_=ww.z+ww.rz*(o+dl);
+          let py=ww.y; if(hayCO){ const q=gT(px_,pz_,0); if(q.agua)continue; py=q.p[1]+.05; } else if(enLadera) py=gY(px_,pz_)-.1;
+          const hh=8+rr*11, lf=rr<.15?mix([.62,.36,.14],[.72,.24,.12],rr*6):mix([.17,.36,.15],[.27,.45,.18],rr), [a1,b1]=sway(px_,pz_,hh,.6), [a2,b2]=sway(px_,pz_,hh,1);
+          shTree(px_,pz_,hh); obox(A,[px_,py+hh*.3,pz_],[1,0,0],[0,1,0],[0,0,1],.42,hh*.6,.42,[.33,.27,.22]);
+          const pisos=2+Math.floor(rr*7)%2;
+          for(let k=0;k<pisos;k++){ const f=k/(pisos), yy=py+hh*(.45+.42*f), R=hh*(.3-.12*f)*(.85+.3*hash(kc+k+sg)), ox=(k?a2:a1)*(.5+f), oz=(k?b2:b1)*(.5+f), c=tone(lf,.92+.12*k);
+            cone(A,px_+ox,yy,pz_+oz,R,hh*.14,c,7); cone(A,px_+ox,yy,pz_+oz,R*.95,-hh*.07,tone(c,.72),7); } }
+        continue; }
+      if(dk==='pinar'){   /* v198: bosque de pinos y abetos de montaña (Pirineos, Alpes): coníferas altas y juntas, tres por celda */
+        const P_=[[0,0,h3],[sg*(4+6*h2),5,hash(kc*9.7+sg)],[sg*(-2+4*h1),-4.5,hash(kc*5.3-sg)]];
+        for(const [dl,df,rr] of P_){ const ww=at(s+df); if(!ww)continue; const px_=ww.x+ww.rx*(o+dl), pz_=ww.z+ww.rz*(o+dl);
+          let py=ww.y; if(hayCO){ const q=gT(px_,pz_,0); if(q.agua)continue; py=q.p[1]+.05; } else if(enLadera) py=gY(px_,pz_)-.1;
+          const hh=9+rr*13, r=hh*.21, lf=mix([.08,.24,.13],[.14,.33,.18],rr), [a1,b1]=sway(px_,pz_,hh,.5), [a2,b2]=sway(px_,pz_,hh,1);
+          shTree(px_,pz_,hh); obox(A,[px_,py+hh*.1,pz_],[1,0,0],[0,1,0],[0,0,1],.4,hh*.2,.4,[.28,.2,.14]);
+          cone(A,px_,py+hh*.14,pz_,r*1.25,hh*.42,lf,7,a1*.5,b1*.5); cone(A,px_+a1*.4,py+hh*.38,pz_+b1*.4,r,hh*.38,tone(lf,1.06),7,a1*.5,b1*.5);
+          cone(A,px_+a1*.8,py+hh*.6,pz_+b1*.8,r*.7,hh*.4,tone(lf,1.12),7,a2-a1*.8,b2-b1*.8); }
+        continue; }
+      if(dk==='yungas'){   /* v194: Yungas (selva de montaña): árboles altos de copa ancha y achatada en dos pisos (tipa, cedro, laurel), helechos arborescentes y,
+                              por debajo, sotobosque denso; verdes oscuros y húmedos. Cada celda pone dos o tres plantas. */
+        const verdes=[[.09,.27,.12],[.12,.33,.13],[.16,.38,.15],[.07,.22,.1]], trunk=[.29,.23,.17];
+        const plantas=[[0,0,h3],[sg*(3+5*h2),4.5,hash(kc*9.1+sg)],[sg*(-1.5+3*h1),-4,hash(kc*4.3-sg)],[sg*(6+6*h3),-1.5,hash(kc*2.9+sg*3)],[sg*(1+4*h2),2,hash(kc*6.7-sg*2)]];
+        for(const [dl,df,rr] of plantas){ const ww=at(s+df); if(!ww)continue; const px_=ww.x+ww.rx*(o+dl), pz_=ww.z+ww.rz*(o+dl);
+          let py=ww.y; if(hayCO){ const q=gT(px_,pz_,0); if(q.agua)continue; py=q.p[1]+.05; } else if(enLadera) py=gY(px_,pz_)-.1;
+          const lf=verdes[Math.floor(rr*997)%4];
+          if(rr<.2){   // helecho arborescente: tronco fino y una roseta de frondas
+            const hf=3+rr*9; obox(A,[px_,py+hf*.45,pz_],[1,0,0],[0,1,0],[0,0,1],.22,hf*.9,.22,[.25,.2,.15]);
+            cone(A,px_,py+hf*.95,pz_,1.9,.5,tone(lf,1.25),7); cone(A,px_,py+hf*.95,pz_,1.6,-.6,tone(lf,.9),7); continue; }
+          if(rr<.5){   // sotobosque: matas y arbustos (a veces de a dos)
+            const hb=1.4+rr*3.5; cone(A,px_,py,pz_,1.8+rr*2,hb,tone(lf,1.1),6); if(rr>.35)cone(A,px_+1.4,py,pz_-1,1.4+rr,hb*.7,tone(lf,.95),6); continue; }
+          const hh=10+rr*14, R1=hh*(.22+.08*rr), [a1,b1]=sway(px_,pz_,hh,.6);
+          shTree(px_,pz_,hh*.9); obox(A,[px_,py+hh*.3,pz_],[1,0,0],[0,1,0],[0,0,1],.45,hh*.6,.45,rr>.8?[.55,.52,.46]:trunk);   // tipa: corteza clara
+          const nb=3+Math.floor(rr*7)%3;                                                                                    // copa irregular: 3 a 5 bultos
+          for(let b=0;b<nb;b++){ const an=b*2.4+rr*6, dr=R1*(b?.55:0), bx_=px_+a1+Math.cos(an)*dr, bz_=pz_+b1+Math.sin(an)*dr, by=py+hh*(.6+.12*((b*7+Math.floor(rr*10))%3)), rb=R1*(b?.6:.8);
+            const cb=tone(verdes[(b+Math.floor(rr*13))%4],.95+.1*(b%2)); cone(A,bx_,by,bz_,rb,hh*.15,cb,7); cone(A,bx_,by,bz_,rb*.94,-hh*.09,tone(cb,.7),7); }
+        }
+        { const pf=(dl,df)=>{ const ww=at(s+df); if(!ww)return null; const x_=ww.x+ww.rx*dl, z_=ww.z+ww.rz*dl; let y_=ww.y; if(hayCO){ const q=gT(x_,z_,0); if(q.agua)return null; y_=q.p[1]+.05; } else if(enLadera) y_=gY(x_,z_)-.1; return [x_,y_,z_]; };
+          for(const df of [-3.5,3.5]){ const p_=pf(sg*(HW+SH+(T==='wall'?5:3)+2*hash(kc*1.7+df+sg)),df); if(p_){ const cv=tone(verdes[(((kc+(df>0?1:0))%4)+4)%4],1.05); cone(A,p_[0],p_[1],p_[2],2.4,1.2+.8*h2,cv,7); cone(A,p_[0]+.4,p_[1]+1,p_[2],1.5,1.3+h2,tone(cv,1.1),7); } }   // borde de matas junto a la banquina
+          for(let f=0;f<2;f++){ const rf=hash(kc*3.3+f*7+sg), p_=pf(sg*(30+45*rf),f*7-3.5); if(!p_)continue; const H=13+8*rf, R=6+3*rf;                 // la selva de atrás: copas grandes y juntas
+            obox(A,[p_[0],p_[1]+H*.3,p_[2]],[1,0,0],[0,1,0],[0,0,1],.8,H*.6,.8,trunk);
+            for(let b=0;b<3;b++){ const an=b*2.1+rf*5, cb=tone(verdes[(((b+f+kc)%4)+4)%4],.85); cone(A,p_[0]+Math.cos(an)*R*.5,p_[1]+H*(.62+.1*b),p_[2]+Math.sin(an)*R*.5,R*.8,H*.18,cb,7); cone(A,p_[0]+Math.cos(an)*R*.5,p_[1]+H*(.62+.1*b),p_[2]+Math.sin(an)*R*.5,R*.75,-H*.1,tone(cb,.7),7); } } }
+        continue;
+      }
+      if(dk==='trees'||dk==='lengas'||dk==='nieve'||dk==='estepa'){
+        const hh=(dk==='estepa'?1.6:4.5)+h3*5.5, r=hh*.3;
+        const trunk=[.30,.21,.14], leaf=dk==='nieve'?mix([.2,.4,.28],[.92,.95,.97],.55+h3*.3):(dk==='lengas'?mix([.20,.40,.16],[.78,.45,.14],h3<.25?.8:h3*.3):mix([.13,.36,.18],[.22,.5,.2],h3));
+        if(dk==='estepa'){cone(A,x,y,z,r*1.4,hh,mix([.55,.5,.28],[.45,.45,.25],h3),6);continue;}
+        shTree(x,z,hh); obox(A,[x,y+hh*.12,z],[1,0,0],[0,1,0],[0,0,1],.35,hh*.25,.35,trunk);
+        { const [a1,b1]=sway(x,z,hh,.5), [a2,b2]=sway(x,z,hh,1); cone(A,x,y+hh*.18,z,r*1.15,hh*.55,leaf,7,a1,b1);cone(A,x+a1*.7,y+hh*.5,z+b1*.7,r*.85,hh*.5,tone(leaf,1.08),7,a2-a1*.7,b2-b1*.7); }
+      }else if(dk==='casas'||dk==='buildings'){
+        const hh=dk==='buildings'?7+h3*18:3.2+h3*2.6, ww=dk==='buildings'?8+h2*5:6+h2*3, fx=[Math.sin(w.b),0,Math.cos(w.b)], rr=[w.rx,0,w.rz];
+        const pal=dk==='buildings'?[[.36,.4,.44],[.3,.33,.37]]:[[.85,.35,.3],[.9,.75,.35],[.35,.6,.75],[.88,.85,.78],[.45,.68,.45]];
+        const wc=pal[Math.floor(h1*997)%pal.length];
+        obox(A,[x,y+hh/2,z],rr,[0,1,0],fx,ww,hh,ww*.9,wc);
+        if(dk==='casas')obox(A,[x,y+hh+.5,z],rr,[0,1,0],fx,ww*1.05,1.0,ww*.95,[.42,.2,.17]);
+      }else if(dk==='rocks'){
+        const hh=1.6+h3*3.4;cone(A,x,y,z,hh*.9,hh,mix([.5,.46,.4],[.4,.37,.32],h3),5);
+      }
+    }
+  }
+  /* cerros del horizonte */
+  const cam={b:C.b};
+  const camY=2.15, mc0=col(sc.mtnCol[0]), mc1=col(sc.mtnCol[1]);
+  const farC=mix(mc0,skyB,.45), midC=mc0, nearC=mix(mc1,gcol,.35);
+  const DA=Math.PI/90, K0=Math.floor((cam.b-1.25)/DA), K1=Math.ceil((cam.b+1.25)/DA);                         // v188: columnas cada 2° en ángulos ABSOLUTOS (no se corren al girar)
+  const layer=(R,fn,k,snowFn)=>{
+    for(let c=K0;c<K1;c++){
+      const a0=c*DA, a1=(c+1)*DA, t0=fn(a0), t1=fn(a1);
+      const top=(ang,a)=>[Math.sin(a)*R,camY+R*Math.tan(Math.max(-15,hzAngF(ang))*Math.PI/180),Math.cos(a)*R];
+      const B0=[Math.sin(a0)*R,camY-400,Math.cos(a0)*R], B1=[Math.sin(a1)*R,camY-400,Math.cos(a1)*R], T0=top(t0.a,a0), T1=top(t1.a,a1);
+      // v182: los cerros eran un panel plano de un solo color (más con el cerro cercano de Rumbo, que llega al tope de la compresión): ahora van en franjas
+      // (bruma abajo, color en el medio, más claro arriba), con la luz de la ladera (la pendiente de la silueta) y un poco de variación por columna
+      const sl=Math.max(-.08,Math.min(.08,(t1.a-t0.a)*.25)), vr=1+(hash((((c%180)+180)%180)*1.7+R)-.5)*.05, kk=tone(k,(1+sl)*vr), fogc=skyB;
+      const bands=[0,.5,.8,.94,1], bc=[mix(kk,fogc,.5),tone(kk,.94),kk,tone(kk,1.07),mix(tone(kk,1.1),[.93,.95,.97],.12)];
+      const at=(u)=>[B0[0]+(T0[0]-B0[0])*u,B0[1]+(T0[1]-B0[1])*u,B0[2]+(T0[2]-B0[2])*u], bt=(u)=>[B1[0]+(T1[0]-B1[0])*u,B1[1]+(T1[1]-B1[1])*u,B1[2]+(T1[2]-B1[2])*u];
+      for(let q=0;q<4;q++)quad(M,at(bands[q]),bt(bands[q]),bt(bands[q+1]),at(bands[q+1]),bc[q]);
+      if(snowFn){const s0=snowFn(a0),s1=snowFn(a1); if(s0!=null&&s1!=null&&t0.a>s0&&t1.a>s1){const ps=(ang,a)=>[Math.sin(a)*(R-6),camY+R*Math.tan(Math.max(-15,hzAngF(ang))*Math.PI/180),Math.cos(a)*(R-6)];
+        quad(M,ps(s0,a0),ps(s1,a1),[T1[0]*(R-6)/R,T1[1],T1[2]*(R-6)/R],[T0[0]*(R-6)/R,T0[1],T0[2]*(R-6)/R],[.93,.95,.97]);}}
+    }
+  };
+  const deg=180/Math.PI;
+  if(hz){
+    const smp=a=>hzSample(hz,d,a), snow=hz.snow;
+    const sn=(ie,id)=>a=>{ if(!snow)return null; const v=smp(a), e=v[ie], dd=v[id]; return (e>snow&&dd>0)?Math.atan((snow-C.y)/dd)*deg:null; };
+    layer(3700,a=>({a:smp(a)[4]}),farC,snow?sn(5,6):null);
+    layer(3400,a=>({a:smp(a)[1]}),midC,snow?sn(2,3):null);
+    layer(3100,a=>({a:smp(a)[0]}),nearC,null);
+  }else{
+    const amp=(sc.mtnAmp||1);
+    layer(3600,a=>({a:2+amp*(2.4+2.2*Math.sin(a*3.1+1.3)+1.4*Math.sin(a*7.7+.4))}),farC,null);
+    layer(3200,a=>({a:1+amp*(1.4+1.6*Math.sin(a*4.3+2.1)+.9*Math.sin(a*11.3+1.1))}),nearC,null);
+  }
+  const iCi=Math.max(0,Math.min(N-1,Math.round((d-Ds)/G)));
+  /* v161 (Correr): EL CORREDOR en 3D, en lugar del ciclista de Bici. Las poses son las del Editor (vista de atrás: costado y altura de
+     rodilla, pie, codo y muñeca, con el rebote), tal cual; lo único que se agrega es el adelante-atrás, que el Editor no tiene:
+     - muslo: un ángulo que va de −18° (recién despegado, t≈2,4) a +52° (final del vuelo, t≈6,4), más chico caminando;
+     - pierna (rodilla → pie): sale del largo de la pantorrilla y de lo que bajó el pie en la pose (pie arriba = talón atrás), hacia atrás salvo al apoyar;
+     - brazos: el codo va al revés que el muslo del mismo lado; el antebrazo, adelante con el largo que le falta a la pose.
+     S.pose(fase, v) devuelve {der, izq, bounce, t (0..8 de la secuencia), k (amplitud según la velocidad)}; la arma la app con el Editor.
+     o:{s: metros adelante (+) o atrás (−) de la cámara, lat: metros al costado (+ derecha), jer:[r,g,b], fase, v, own} */
+  const corredor=(o)=>{
+  const B0=at(o.s), f=[Math.sin(B0.b),0,Math.cos(B0.b)], r=[Math.cos(B0.b),0,-Math.sin(B0.b)], lat=o.lat||0;
+  const ox=B0.x+r[0]*lat, oy=B0.y, oz=B0.z+r[2]*lat;
+  const P3=(l,h,fw)=>[ox+r[0]*l+f[0]*fw, oy+h, oz+r[2]*l+f[2]*fw];
+  const ps=S.pose?S.pose(o.fase||0,o.v):null;
+  if(shOn){ const sh_=offS(1.6), pts=[]; for(const a of [-1,1])for(const b of [-.32,.32]){ const bx_=ox+r[0]*a*.2+f[0]*b, bz_=oz+r[2]*a*.2+f[2]*b; pts.push([bx_,bz_]); pts.push([bx_+sh_[0]*.92+r[0]*a*.06,bz_+sh_[1]*.92+r[2]*a*.06]); } shad(pts); }
+  if(!ps||(o.own&&S.camMode===2)) return P3;   // primera persona: no se dibuja (la cámara está en la cabeza); queda la sombra
+  const SC=.6, D2R=Math.PI/180, k=ps.k||1, bo=Math.max(-.05,Math.min(.2,(ps.bounce||0)*SC)), lean=.05+.04*k;
+  const jer=o.jer, jerS=tone(jer,.72), shorts=tone(jer,.42), skin=[.84,.6,.45], skinS=[.74,.5,.37], shoe=[.12,.13,.16], acc=[1,.42,.34], sock=[.94,.94,.91], hair=[.17,.13,.1];
+  const nrm=v=>{const m=Math.hypot(v[0],v[1],v[2])||1;return [v[0]/m,v[1]/m,v[2]/m];};
+  const crs=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+  // tubo (tronco de cono de sección elíptica) entre dos puntos del cuerpo; rx0/rx1 al costado, rz0/rz1 adelante-atrás
+  const tubo=(p,q,rx0,rz0,rx1,rz1,kc,seg)=>{ seg=seg||8; const A_=P3(...p), B_=P3(...q), Y=nrm([B_[0]-A_[0],B_[1]-A_[1],B_[2]-A_[2]]), dd=r[0]*Y[0]+r[2]*Y[2];
+    let X=nrm([r[0]-Y[0]*dd,-Y[1]*dd,r[2]-Y[2]*dd]); const Z=crs(X,Y), mid=[(A_[0]+B_[0])/2,(A_[1]+B_[1])/2,(A_[2]+B_[2])/2];
+    const ring=(C,ax,az)=>{ const o_=[]; for(let i=0;i<seg;i++){ const a=i/seg*6.2832, ca=Math.cos(a)*ax, sa=Math.sin(a)*az; o_.push([C[0]+X[0]*ca+Z[0]*sa,C[1]+X[1]*ca+Z[1]*sa,C[2]+X[2]*ca+Z[2]*sa]); } return o_; };
+    const ra=ring(A_,rx0,rz0), rb=ring(B_,rx1,rz1);
+    for(let i=0;i<seg;i++){ const j=(i+1)%seg; quad(A,ra[i],ra[j],rb[j],rb[i],kc,0,mid); }
+    for(let i=1;i<seg-1;i++){ tri(A,ra[0],ra[i],ra[i+1],kc,0,mid); tri(A,rb[0],rb[i],rb[i+1],kc,0,mid); } };
+  const bola=(c,rr,kc,sy)=>{ const C=P3(...c), n1=8, n2=6; sy=sy||1; const pt=(i,j)=>{ const th=j/n2*Math.PI, ph=i/n1*6.2832; return [C[0]+rr*Math.sin(th)*Math.cos(ph),C[1]+rr*sy*Math.cos(th),C[2]+rr*Math.sin(th)*Math.sin(ph)]; };
+    for(let j=0;j<n2;j++)for(let i=0;i<n1;i++){ const a=pt(i,j),b=pt(i+1,j),c_=pt(i+1,j+1),d_=pt(i,j+1); if(j===0)tri(A,a,c_,d_,kc,0,C); else if(j===n2-1)tri(A,a,b,c_,kc,0,C); else quad(A,a,b,c_,d_,kc,0,C); } };
+  const bx=(l,h,fw,sx,sy,sz,kc)=>obox(A,P3(l,h,fw),r,[0,1,0],f,sx,sy,sz,kc);
+  const muslo=tt=>k*(17+35*Math.cos(2*Math.PI*(tt-6.4)/8))*D2R;           // ángulo del muslo (+ adelante)
+  const hipH=1.35*SC+bo, shH=2.35*SC+bo, headH=2.66*SC+bo, LTH=.36, LSH=.42, LUA=.28, LFA=.24;
+  const piernas=[], brazos=[];
+  for(const [sg,dd,tt] of [[1,ps.der,ps.t],[-1,ps.izq,(ps.t+4)%8]]){
+    const a=muslo(tt), hip=[sg*.1,hipH,0];
+    const knee=[sg*(.16+dd.kneeX)*SC, hipH-dd.kneeY*SC, LTH*Math.sin(a)];
+    const fH=Math.max(.045,hipH-dd.footY*SC), fL=sg*(.16+dd.footX)*SC, dv=knee[1]-fH, dl=fL-knee[0];
+    const bump=Math.pow(Math.max(0,Math.cos(2*Math.PI*tt/8)),4), sig=-1+1.4*bump, mag=Math.sqrt(Math.max(0,LSH*LSH-dv*dv-dl*dl));
+    const foot=[fL,fH,knee[2]+sig*mag];
+    piernas.push({sg,hip,knee,foot,esc:Math.max(.6,dd.escalaPie||1)});
+    // brazo del mismo lado: al revés que el muslo
+    const g=-(a-k*17*D2R)*.9, sh=[sg*.2,shH-.04,lean], el=[sg*(.30+dd.elX)*SC, shH-dd.elY*SC, lean+LUA*Math.sin(g)];
+    const wH=shH-dd.wrY*SC, wL=sg*(.30+dd.wrX)*SC, dv2=el[1]-wH, dl2=wL-el[0], m2=Math.sqrt(Math.max(.01,LFA*LFA-dv2*dv2-dl2*dl2));
+    brazos.push({sg,sh,el,wr:[wL,wH,el[2]+m2+.06*Math.sin(g)]});
+  }
+  // piernas: muslo (con el short arriba), pantorrilla, media y zapatilla
+  for(const p of piernas){
+    const kx=p.knee, ft=p.foot, mid=[p.hip[0]+(kx[0]-p.hip[0])*.42,p.hip[1]+(kx[1]-p.hip[1])*.42,p.hip[2]+(kx[2]-p.hip[2])*.42];
+    tubo(p.hip,mid,.095,.1,.088,.092,shorts); tubo(mid,kx,.075,.08,.055,.06,skin);
+    bola(kx,.055,skin);
+    const ms=[kx[0]+(ft[0]-kx[0])*.78,kx[1]+(ft[1]-kx[1])*.78,kx[2]+(ft[2]-kx[2])*.78];
+    tubo(kx,ms,.055,.065,.036,.04,skinS); tubo(ms,[ft[0],ft[1]+.04,ft[2]],.037,.04,.034,.036,sock);
+    const e=p.esc; bx(ft[0],ft[1]-.005,ft[2]+.05*e,.095*e,.075*e,.27*e,shoe); bx(ft[0],ft[1]+.012,ft[2]+.05*e,.1*e,.02*e,.22*e,acc);
+    bx(ft[0],ft[1]-.038,ft[2]+.05*e,.09*e,.012,.26*e,[.9,.88,.84]);                       // suela clara
+  }
+  // short y remera (torso un poco inclinado hacia adelante)
+  tubo([0,hipH-.1,0],[0,hipH+.06,.01],.19,.12,.2,.125,shorts,10);
+  tubo([0,hipH+.04,.01],[0,shH-.02,lean],.18,.115,.215,.12,jer,10);
+  for(const sg of [-1,1]) bola([sg*.17,shH-.05,lean],.075,jer);                            // hombros redondeados
+  bx(0,(hipH+shH)/2,lean*.5-.11,.05,.18,.02,jerS);                                          // costura de la espalda
+  tubo([0,shH-.04,lean],[0,shH+.06,lean+.02],.055,.055,.05,.05,skin,7);                     // cuello
+  // brazos: manga corta, antebrazo y mano
+  for(const b of brazos){
+    const ms=[b.sh[0]+(b.el[0]-b.sh[0])*.45,b.sh[1]+(b.el[1]-b.sh[1])*.45,b.sh[2]+(b.el[2]-b.sh[2])*.45];
+    tubo(b.sh,ms,.06,.062,.055,.055,jer); tubo(ms,b.el,.045,.045,.038,.038,skin); bola(b.el,.04,skin);
+    tubo(b.el,b.wr,.038,.038,.03,.03,skinS); bola(b.wr,.042,skin);
+  }
+  // cabeza: cara de piel adelante, pelo atrás y arriba, orejas
+  bola([0,headH,lean+.04],.115,skin,1.12); bola([0,headH+.025,lean+.015],.118,hair,1.08);
+  for(const sg of [-1,1]) bx(sg*.112,headH,lean+.04,.025,.05,.035,skinS);
+  return (l,h,fw)=>P3(l,h+bo,fw+lean); };
+  // los demás (fantasma, corredores de la Carrera Virtual): dentro de lo que cubre la grilla, de lejos a cerca
+  for(const q of (S.riders||[]).filter(q=>q.s>-(ATR-2)&&q.s<680).sort((a_,b_)=>b_.s-a_.s)) corredor({s:q.s,lat:q.lat||0,jer:col(q.color||'#9fb0c0'),fase:q.fase||0,v:q.v});
+  const P3=corredor({s:0,lat:0,jer:S.jersey?col(S.jersey):[.24,.49,.79],fase:S.fase||0,v:S.v,own:true});
+  /* v161 (Correr): la llegada, a cuadros, cruzando el camino */
+  if(S.meta>0){ const sm=S.meta-d; if(sm>-(ATR-2)&&sm<640){ const hw=HWi[Math.max(0,Math.min(N-1,Math.round((S.meta-Ds)/G)))]||HW, nC=10, cw=2*hw/nC, L_=1.2;
+      for(let ci=0;ci<nC;ci++)for(let rj=0;rj<2;rj++){ const l0=-hw+ci*cw, a_=at(sm+rj*L_/2), b_=at(sm+(rj+1)*L_/2), pt=(g_,l)=>[g_.x+g_.rx*l,g_.y+.04,g_.z+g_.rz*l];
+        qR(pt(a_,l0),pt(a_,l0+cw),pt(b_,l0+cw),pt(b_,l0),(ci+rj)%2?[.08,.08,.09]:[.95,.95,.95]); }
+      for(const sg of [-1,1]){ const g_=at(sm), x_=g_.x+g_.rx*sg*(hw+.6), z_=g_.z+g_.rz*sg*(hw+.6); obox(A,[x_,g_.y+1.6,z_],[1,0,0],[0,1,0],[0,0,1],.14,3.2,.14,[.9,.9,.9]); }
+      const g_=at(sm); obox(A,[g_.x,g_.y+3.25,g_.z],[g_.rx,0,g_.rz],[0,1,0],[Math.sin(g_.b),0,Math.cos(g_.b)],2*(hw+.6),.5,.08,[.85,.2,.18]); } }
+  const iC=Math.max(0,Math.min(N-1,Math.round((d-Ds)/G))); return {at,A,AW,M,R,Sh,sun:sunV,luzK:(S.luz?LZ.k:1)*(hayInf?(1-.65*IT[iC]):1),camB:C.b,cam:(()=>{
+    if(S.camMode===1){ const e0=at(-15), w=at(26); return {eye:[e0.x,e0.y+13,e0.z],tgt:[w.x,w.y,w.z],fov:55}; }          // v202: alta (como un dron, de atrás y de arriba)
+    if(S.camMode===3){ const e0=at(6.5), w=at(0); return {eye:[e0.x,e0.y+1.7,e0.z],tgt:[w.x,w.y+.85,w.z],fov:55}; }        // v204: frontal (de frente, mirándote)
+    if(S.camMode===5){ const c0=at(0); return {eye:[c0.x+c0.rx*4.2,c0.y+1.15,c0.z+c0.rz*4.2],tgt:[c0.x,c0.y+.95,c0.z],fov:48}; }   // v161 (Correr): de costado, para ver la técnica
+    if(S.camMode===4) return camDron(S,at,gHc);                                                                                  // v204: dron (tomas que se encadenan, como Kayak)
+    if(S.camMode===2){ const e=P3(0,1.62,.1), w=at(22); return {eye:e,tgt:[w.x,w.y+1.25,w.z],fov:68}; }                   // v202: primera persona (a la altura de los ojos)
+    const e0=at(-4.6),w=at(16),w2=at(34),gr=(w2.y-e0.y)/38.6, ey=e0.y+2.15; return {eye:[e0.x,ey,e0.z],tgt:[w.x,ey+20.6*gr*.85-.5,w.z]};})(),fog:skyB,skyA,skyB,fogK:(sc.bruma||1)*(W?1+(wet?1.6+Math.min(2,W.lluvia*.5):0)+(W.nubes||0)/100*.35:1),W,TW};
+}
+function draw(ctx,w,h,S){
+  if(failed)return false;
+  try{
+    if(!gl)init(); if(lost)return false;
+    const dpr=Math.min(window.devicePixelRatio||1,2), W=Math.max(2,Math.round(w*dpr*q)), H=Math.max(2,Math.round(h*dpr*q));
+    if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H;}
+    const tb0=performance.now(), m=mundo(S), e=m.cam.eye, g=m.cam.tgt; msB=msB*.9+(performance.now()-tb0)*.1;   // el mundo está en (este, arriba, norte): se espeja x para que la derecha quede a la derecha
+    const VP=mul(mul(persp((m.cam.fov||52)*Math.PI/180,W/H,.3,9000),look([-e[0],e[1],e[2]],[-g[0],g[1],g[2]],[0,1,0])),new Float32Array([-1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]));
+    gl.viewport(0,0,W,H);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);gl.useProgram(prog);
+    gl.uniform3fv(U.uSun,m.sun);gl.uniform1f(U.uL,m.luzK);gl.uniform1f(U.uAl,1);
+    // cielo en 2D (degradé hasta la altura del horizonte aproximada) y encima el 3D
+    const sg=ctx.createLinearGradient(0,0,0,h*.62);sg.addColorStop(0,S.sc.sky[0]);sg.addColorStop(1,S.sc.sky[1]);ctx.fillStyle=sg;ctx.fillRect(0,0,w,h);
+    if(typeof luzSol==='function'&&S.luz&&S.luz.k>.3){ const sv=LUZ.k; LUZ.k=S.luz.k; try{luzSol(ctx,w,h*.46,m.camB,h*1.03);}catch(_){} LUZ.k=sv; }
+    if(m.W&&typeof wxCielo==='function'){ try{ wxCielo(ctx,w,h*.6,m.W,m.camB,m.TW,h*1.03); }catch(_){} }
+    flush(m.M,VP,m.fog,.00012*m.fogK);flush(m.A,VP,m.fog,.00085*m.fogK);if(m.AW&&m.AW.length)flush(m.AW,VP,m.fog,.00028*m.fogK);
+    gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(-2,-60);flush(m.R,VP,m.fog,.00085*m.fogK);
+    if(m.Sh.length&&m.luzK>.1){gl.polygonOffset(-5,-150);gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ZERO,gl.ONE);gl.depthMask(false);gl.uniform1f(U.uAl,.34*m.luzK);flush(m.Sh,VP,m.fog,.00085*m.fogK);gl.depthMask(true);gl.disable(gl.BLEND);gl.uniform1f(U.uAl,1);}
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    ctx.drawImage(cv,0,0,w,h);
+    // v204: dónde quedó cada corredor en la pantalla (para que la app dibuje su rótulo encima); null si quedó detrás de la cámara o fuera
+    lastProj=(S.riders||[]).map(q=>{ if(!(q.s>-((S.camMode===3||S.camMode===4)?138:14)&&q.s<680)) return null; const g=m.at(q.s), rx_=Math.cos(g.b)*(q.lat||0), rz_=-Math.sin(g.b)*(q.lat||0);
+      const p=[g.x+rx_,g.y+2.1,g.z+rz_], X=VP[0]*p[0]+VP[4]*p[1]+VP[8]*p[2]+VP[12], Y=VP[1]*p[0]+VP[5]*p[1]+VP[9]*p[2]+VP[13], Wc=VP[3]*p[0]+VP[7]*p[1]+VP[11]*p[2]+VP[15];
+      if(Wc<=.3) return null; const sx=(X/Wc*.5+.5)*w, sy=(1-(Y/Wc*.5+.5))*h; return (sx<-40||sx>w+40||sy<-40||sy>h+40)?null:{x:sx,y:sy}; });
+    return true;
+  }catch(e){failed=e.message||String(e);note('falló: '+failed);return false;}
+}
+return {draw, proj:()=>lastProj, ok:()=>!failed&&!lost, diag:()=>'Vista 3D del camino (WebGL): '+(failed?'DESACTIVADA — '+failed:(lost?'contexto perdido':(gl?'activa':'sin usar todavía')))+(msB?' · armar el mundo: '+msB.toFixed(1)+' ms/cuadro':'')+(msgs.length?' · '+msgs.join(' | '):''), reset:()=>{failed='';}};
+})();
+/*GLR-FIN*/
+/* v161: 🧊 lo que la vista 3D (GLR) necesita de Correr: prendida o no, cámara, la pose del corredor desde el Editor y la distancia suave */
+const K_GL_RUTA = LS_PREFIX + 'gl_ruta', K_GL_CAM = LS_PREFIX + 'gl_cam';
+const GL_CAMS = [['🏃', 'Trasera'], ['🦅', 'Alta'], ['👀', '1ª persona'], ['🔄', 'Frontal'], ['🚁', 'Dron'], ['↔️', 'Lateral']], GL_CAM_ORDEN = [0, 5, 3, 1, 2, 4];
+const glRutaOn = () => lsGet(K_GL_RUTA, true) !== false;
+let glCamVal = (() => { const v = +lsGet(K_GL_CAM, 0); return v >= 0 && v < GL_CAMS.length ? v : 0; })();
+let glVivoFalla = false, glDiagHasta = 0, dVisRuta = null, dVisT = 0;
+// hasta cuántos metros ATRÁS de la cámara se ve a otro corredor (trasera y primera persona: casi nada; alta: un poco; frontal y dron: todos)
+function glCamAtrasM() { return glCamVal === 3 || glCamVal === 4 ? 1e9 : (glCamVal === 1 ? 12 : 2); }
+function glCamPoner(k) {
+  glCamVal = ((k % GL_CAMS.length) + GL_CAMS.length) % GL_CAMS.length; lsSet(K_GL_CAM, glCamVal);
+  document.querySelectorAll('.glCamBtn').forEach(b => { const on = +b.dataset.k === glCamVal; b.style.outline = on ? '2px solid #E8B84B' : 'none'; b.style.background = on ? 'rgba(232,184,75,.15)' : ''; });
+}
+function glCamSiguiente() { const i = GL_CAM_ORDEN.indexOf(glCamVal); glCamPoner(GL_CAM_ORDEN[(i + 1) % GL_CAM_ORDEN.length]); }
+function glRutaUI() {
+  const box = document.getElementById('glRutaBox'); if (!box) return;
+  const ver = escenarioActual === 'ruta' && !!rutaActiva();
+  if ((box.style.display !== 'none') !== ver) box.style.display = ver ? 'block' : 'none';
+  if (!ver) return;
+  const chk = document.getElementById('glRutaOn'); if (chk && document.activeElement !== chk) chk.checked = glRutaOn();
+  const fila = document.getElementById('glCamsRuta');
+  if (fila && !fila.childElementCount) {
+    GL_CAM_ORDEN.forEach(k => { const [ic, tx] = GL_CAMS[k], b = document.createElement('button'); b.type = 'button'; b.className = 'btn chico glCamBtn'; b.dataset.k = k; b.textContent = ic + ' ' + tx;
+      b.style.cssText = 'flex:1 1 30%; min-height:40px; padding:6px 4px; font-size:13px; width:auto;'; b.onclick = () => glCamPoner(k); fila.appendChild(b); });
+    glCamPoner(glCamVal);
+  }
+  fila.style.display = glRutaOn() ? 'flex' : 'none';
+  const now = performance.now(), di = document.getElementById('glDiag');
+  if (di && now > glDiagHasta) { glDiagHasta = now + 1000; di.textContent = glRutaOn() ? (glVivoFalla ? '⚠️ ' : '') + GLR.diag() + (glVivoFalla ? ' · se muestra la vista 2D' : '') : 'Vista 2D (la de siempre).'; }
+}
+function glRutaCambio() {
+  const on = document.getElementById('glRutaOn').checked; lsSet(K_GL_RUTA, on);
+  if (on) { glVivoFalla = false; GLR.reset(); }
+  glDiagHasta = 0; glRutaUI();
+}
+// la pose del corredor para la vista 3D: la misma del Editor que usa drawRunnerRear (franja por velocidad y mezcla cerca de los umbrales)
+function poseCorredor3D(fase, v) {
+  const datos = obtenerDatosCorredor();
+  const faseMod = ((fase % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI), t = (faseMod / (2 * Math.PI)) * 8;
+  const poseDe = modo => ({ der: interpolarLadoEnSecuencia(datos[modo].poses, 'der', t), izq: interpolarLadoEnSecuencia(datos[modo].poses, 'izq', t), bounce: interpolarBounceEnSecuencia(datos[modo].bounce, t) });
+  const m = mezclaFranjas(v);
+  let p = poseDe(m.a);
+  if (m.b && m.t > 0 && datos[m.b]) p = mezclarPoses(p, poseDe(m.b), m.t);
+  const kmh = (v || 0) * 3.6, k = kmh < 6 ? 0.55 : Math.min(1.15, 0.55 + (kmh - 6) * 0.075); // cuánto va el muslo adelante y atrás: caminando poco, en sprint mucho
+  return { der: p.der, izq: p.izq, bounce: p.bounce, t, k };
+}
+// la distancia avanza de a un segundo (distanciaAcumM): para la cámara 3D se la sigue con la velocidad, sin ir nunca para atrás
+function distanciaVisualRuta() {
+  const now = performance.now(), dt = dVisT ? Math.min(0.25, (now - dVisT) / 1000) : 0; dVisT = now;
+  const real = distanciaAcumM || 0;
+  if (!sesionActiva || sesionPausada || dVisRuta == null || Math.abs(real - dVisRuta) > 25) { dVisRuta = real; return real; }
+  const pred = dVisRuta + (actual.velocidad || 0) * dt;
+  dVisRuta = Math.max(dVisRuta, pred + (real - pred) * Math.min(1, dt * 1.5));
+  return dVisRuta;
+}
+function casaEstiloRuta(ruta) {
+  const p = ruta && ruta.ll && ruta.ll[0]; if (!p) return 'teja';
+  return p[0] < -45 ? 'sur' : (p[0] > 35 && p[1] > -12 && p[1] < 45 ? 'piedra' : 'teja');
+}
+// devuelve false si no se pudo (WebGL no disponible o falló): entonces se dibuja la vista 2D
+function dibujarRutaGL(ctx, w, h, ruta) {
+  const bFn = dd => valorRuta(ruta.b, ruta.paso, Math.max(0, dd));
+  const eFn = ruta.e ? (dd => valorRuta(ruta.e, ruta.paso, Math.max(0, dd))) : (dd => dd * (pendienteActual / 100));
+  const d = distanciaVisualRuta();
+  const escEn = dd => ruta.paisaje ? escenaRumboEn(ruta, Math.max(0, dd)) : SCENES.fueguino;
+  const sc = escEn(d), P = ruta.paisaje && paisajeRealOn() ? paisajeDe(ruta) : null;
+  const Wv = wxPara(ruta); luzCuadro(bFn(d), 400, Wv);
+  const enPrevia = !sesionActiva && !!previaRAF, vMe = enPrevia ? 3.3 : (actual.velocidad || 0);
+  const riders = []; let gapM = null, deltaSeg = null;
+  if (puntosFantasma) {
+    const t = tiempoTranscurridoSeg(), dF = interpolarDistanciaEnT(puntosFantasma, t);
+    gapM = distanciaAcumM - dF; deltaSeg = deltaFantasmaSeg(puntosFantasma, t, distanciaAcumM);
+    const s = dF - d; if (s >= -glCamAtrasM()) riders.push({ s, lat: 1.1, color: '#9fb0c0', fase: ghostRunnerPhase, v: repInterp(puntosFantasma, t, 'velocidad') });
+  }
+  const ok = GLR.draw(ctx, w, h, { key: 'c|' + ruta.id, d, bFn, eFn, sc, scFn: escEn, estilo: casaEstiloRuta(ruta), camMode: glCamVal,
+    gs: P && P.ground ? (dd => sueloLados(P, Math.max(0, dd), sc)) : null, hz: P && P.hz ? P.hz : null, land: P && P.land ? P.land : null,
+    luz: { az: LUZ.az, k: LUZ.k }, wx: Wv ? { W: Wv, t: performance.now() / 1000 } : null, v: vMe, riders,
+    jersey: '#3d7ec9', fase: runnerPhase, pose: poseCorredor3D, meta: ruta.longitudM });
+  if (!ok) return false;
+  if (riders.length) { const p = GLR.proj()[0]; if (p) { ctx.save(); ctx.fillStyle = '#9fb0c0'; ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(p.x, p.y - 4, 5, 0, 7); ctx.fill(); ctx.stroke(); ctx.restore(); } }
+  dibujarBadgeGap(ctx, w, gapM, deltaSeg, null);
+  if (Wv) { // lluvia, rachas, flecha del viento y cuánto subir la cinta (igual que en la vista 2D)
+    const tt = performance.now() / 1000, rel = wxRelativo(Wv, bFn(d), tt), hz = Math.round(h * 0.44), vv = actual.velocidad || 3;
+    wxAire(ctx, w, h, hz, Wv, rel, tt, vv); const yF = 120; wxFlecha(ctx, w - 36, yF, Wv, rel);
+    const pe = pendienteEquivViento(vv, rel.frente, pesoParaViento());
+    if (Math.abs(pe) >= 0.1) { ctx.save(); ctx.font = '700 11px system-ui,sans-serif'; ctx.textAlign = 'center'; ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.65)'; ctx.fillStyle = '#E8B84B';
+      const tx = 'cinta ' + (pe > 0 ? '+' : '') + pe.toFixed(1).replace('.', ',') + ' %'; ctx.strokeText(tx, w - 36, yF + 64); ctx.fillText(tx, w - 36, yF + 64); ctx.restore(); }
+  }
+  return true;
+}
 function dibujarEscenaRuta(ctx, w, h) {
   actualizarPreviaRuta();
   const ruta = rutaActiva();
+  glRutaUI(); // v161
+  if (glRutaOn() && !glVivoFalla) { if (dibujarRutaGL(ctx, w, h, ruta)) return; if (!GLR.ok()) glVivoFalla = true; } // v161: vista 3D; si falla, la 2D de siempre
   const bFn = d => valorRuta(ruta.b, ruta.paso, d); // pasada la llegada sigue derecho
   const eFn = ruta.e ? (d => valorRuta(ruta.e, ruta.paso, d)) : (d => d * (pendienteActual / 100));
   LUZ.bob = actual.velocidad > 0.4 ? 0.03 * Math.sin(2 * runnerPhase) : 0; // v150: la vista sube y baja 3 cm con cada paso
