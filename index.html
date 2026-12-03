@@ -277,7 +277,7 @@
 <body>
 
 <header>
-  <div class="titulowrap"><h1>Correr</h1><span class="ver">v163</span></div>
+  <div class="titulowrap"><h1>Correr</h1><span class="ver">v164</span></div>
   <span id="hdrFecha" style="font-size:11px;color:var(--muted);font-family:var(--mono);"></span>
 </header>
 
@@ -3665,6 +3665,12 @@
        (nivelZonaPulso: Z1–Z4 iguales, 5a=5, 5b=6, 5c=7). Un bloque guarda zonaObjetivo (1..5) y, opcional, subZona 'a'|'b'|'c';
        sin subZona, Z5 es todo de 5a a 5c (como antes: rangoZonaBloque). Con la vista de 7 zonas, los selectores de "Hasta zona" y
        "Zona a mantener" ofrecen también 5a, 5b y 5c, y los avisos dicen Z5a/Z5b/Z5c. El halo de la escena toma el color de la vista.
+   v164: 🔥 CALORÍAS EN EL REGISTRO COMPARTIDO (Hugo, 3-dic, captura de Nutrición: "correr: sin kcal (… no encontré su pulso/duración
+       en las sesiones de correr)", aunque los pasos de la sesión sí los contaba). Nutrición suma primero las calorias del registro
+       entrenamiento_forma_registro (formato {…, calorias?}) y Correr no las anotaba: dependía de encontrar la sesión en el resumen
+       correr_sesiones de localStorage, que puede no entrar si el espacio compartido está lleno. Ahora actualizarFormaCompartida
+       anota calorias = caloriasEst (metabólicas, con el peso; sin peso no se anota) y repararCaloriasForma() completa al abrir la
+       app las entradas de Correr que no las tienen, tomándolas de la sesión guardada en la base.
 */
 
 /* ---------------- CLAVES DE ALMACENAMIENTO ---------------- */
@@ -3940,6 +3946,7 @@ async function initBigStore() {
     catch (e) { bigEnBase[k] = false; logBLE('Almacén: ' + k.replace(LS_PREFIX, '') + ' sigue en localStorage, no se borró nada (' + e.message + ')', '#d29922'); }
   }
   repararFechasForma(); // v148: con las sesiones ya leídas de la base
+  repararCaloriasForma(); // v164
   refrescarTrasAlmacen();
 }
 // lo que se dibujó al arrancar con la lista de localStorage (vacía o solo resumen) se vuelve a dibujar
@@ -11315,8 +11322,26 @@ function actualizarFormaCompartida(sesion) {
   // vivo — hoy, la importada por TCX, que no pasa por tick().
   const pasos = sesion.pasosVivo != null ? sesion.pasosVivo :
     (sesion.cadenciaPromedio ? Math.round(sesion.cadenciaPromedio * (sesion.duracionSeg / 60)) : null);
-  registro.push({ fecha: diaFormaDeSesion(sesion) || String(sesion.fecha).slice(0, 10), deporte: 'correr', tss: sesion.tss, id: sesion.id, pasos, pasosAprox: pasos !== null });
+  const ent = { fecha: diaFormaDeSesion(sesion) || String(sesion.fecha).slice(0, 10), deporte: 'correr', tss: sesion.tss, id: sesion.id, pasos, pasosAprox: pasos !== null };
+  if (sesion.caloriasEst > 0) ent.calorias = Math.round(sesion.caloriasEst); // v164: para Nutrición (gasto del día)
+  registro.push(ent);
   lsSet(K_FORMA_COMPARTIDA, registro);
+}
+// v164: las entradas de Correr anotadas antes sin calorias las toman de la sesión guardada (caloriasEst), si la tiene
+function repararCaloriasForma() {
+  try {
+    const registro = lsGet(K_FORMA_COMPARTIDA, []);
+    const faltan = registro.filter(r => r.deporte === 'correr' && r.id && !(r.calorias > 0));
+    if (!faltan.length) return;
+    const porId = new Map(bigGet(K_SESIONES, []).map(x => [x.id, x]));
+    let n = 0;
+    faltan.forEach(r => { const x = porId.get(r.id); if (x && x.caloriasEst > 0) { r.calorias = Math.round(x.caloriasEst); n++; } });
+    if (!n) return;
+    lsSet(K_FORMA_COMPARTIDA, registro);
+    logBLE('Forma: anoté las calorías de ' + n + ' sesión(es) de Correr en el registro compartido (para Nutrición)', '#4FD8C4');
+  } catch (e) {
+    logBLE('Forma: no pude anotar las calorías en el registro compartido (' + e.message + '). No se tocó nada.', '#f85149');
+  }
 }
 /* v105: actividades de Garmin que Mi plan importó al registro compartido de Forma.
    Mi plan las guarda con id 'garmin_<hora de inicio>' (archivos .fit) o 'tcx_<Id del TCX, que es la
