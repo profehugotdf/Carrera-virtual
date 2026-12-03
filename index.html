@@ -277,7 +277,7 @@
 <body>
 
 <header>
-  <div class="titulowrap"><h1>Correr</h1><span class="ver">v162</span></div>
+  <div class="titulowrap"><h1>Correr</h1><span class="ver">v163</span></div>
   <span id="hdrFecha" style="font-size:11px;color:var(--muted);font-family:var(--mono);"></span>
 </header>
 
@@ -3660,6 +3660,11 @@
    v162: ↔️ el escenario y el mapa van de borde a borde de la pantalla y el mapa queda pegado abajo del escenario (Hugo, 1-dic, con
        captura de la v161: "quisiera que la animación ocupe el máximo ancho de la pantalla y pegada al mapa"). Contenedor .escena-ancha
        (100vw con margen negativo; el body ya tiene overflow-x:hidden), sin bordes redondeados; el tilde 3D y las cámaras pasan abajo del mapa.
+   v163: 🎨 5a / 5b / 5c EN EL PLAN (Hugo, 3-dic: "¿qué zonas toma el segmento de trabajo por zonas? En el panel marca 5 colores y en
+       el historial 7"; le expliqué que el plan usaba siempre 5 y dijo "dale" a sumar las de 7). El plan ahora trabaja con NIVELES 1..7
+       (nivelZonaPulso: Z1–Z4 iguales, 5a=5, 5b=6, 5c=7). Un bloque guarda zonaObjetivo (1..5) y, opcional, subZona 'a'|'b'|'c';
+       sin subZona, Z5 es todo de 5a a 5c (como antes: rangoZonaBloque). Con la vista de 7 zonas, los selectores de "Hasta zona" y
+       "Zona a mantener" ofrecen también 5a, 5b y 5c, y los avisos dicen Z5a/Z5b/Z5c. El halo de la escena toma el color de la vista.
 */
 
 /* ---------------- CLAVES DE ALMACENAMIENTO ---------------- */
@@ -3754,6 +3759,28 @@ const COLORES_HEX_ZONA7 = { '5a': '#FF8A80', '5b': '#FF5A5F', '5c': '#C62828' };
 let vistaZonas = 5; // se lee del almacenamiento junto con las zonas
 function zonasPulsoVista() { return vistaZonas === 7 ? HR_ZONAS_7 : HR_ZONAS.map(d => ({ ...d, id: String(d.z) })); }
 function zonasRitmoVista() { return vistaZonas === 7 ? PACE_ZONAS_7 : PACE_ZONAS.map(d => ({ ...d, id: String(d.z) })); }
+// v163: nivel de pulso para el plan, 1..7 (Z1–Z4 iguales en los dos modelos; 5a=5, 5b=6, 5c=7)
+function nivelZonaPulso(pulso, umbral) {
+  if (!pulso || !umbral) return null;
+  const r = pulso / umbral, i = HR_ZONAS_7.findIndex(d => r >= d.min && r < d.max);
+  return i >= 0 ? i + 1 : null;
+}
+function nombreNivelZona(n) { return n == null ? '--' : (n <= 4 ? 'Z' + n : (vistaZonas === 7 ? 'Z5' + 'abc'[Math.min(2, n - 5)] : 'Z5')); }
+// qué niveles cubre el objetivo de un bloque: Z1–Z4 uno solo; Z5 sin subzona, de 5a a 5c (como antes de la v163)
+function rangoZonaBloque(b) {
+  const z = b.zonaObjetivo, sub = b.subZona;
+  if (z < 5) return { lo: z, hi: z };
+  if (sub && 'abc'.includes(sub)) { const n = 5 + 'abc'.indexOf(sub); return { lo: n, hi: n }; }
+  return { lo: 5, hi: 7 };
+}
+function nombreZonaBloque(b) { return 'Z' + b.zonaObjetivo + (b.zonaObjetivo === 5 && b.subZona ? b.subZona : ''); }
+function nombreNivelBorde(n) { return n < 1 ? null : (n <= 4 ? 'Z' + n : 'Z5' + 'abc'[Math.min(2, n - 5)]); }
+function opcionesZonaBloque(b, desde) { // v163: con la vista de 7 zonas, también 5a, 5b y 5c
+  const ops = []; for (let z = desde; z <= 5; z++) ops.push([String(z), 'Z' + z + (z === 5 && vistaZonas === 7 ? ' (5a a 5c)' : '')]);
+  if (vistaZonas === 7 || b.subZona) ['a', 'b', 'c'].forEach(x => ops.push(['5' + x, 'Z5' + x]));
+  const actual = String(b.zonaObjetivo) + (b.zonaObjetivo === 5 && b.subZona ? b.subZona : '');
+  return ops.map(o => '<option value="' + o[0] + '"' + (o[0] === actual ? ' selected' : '') + '>' + o[1] + '</option>').join('');
+}
 function zonaVistaPulso(pulso, umbral) {
   if (!pulso || !umbral) return null;
   const r = pulso / umbral; return zonasPulsoVista().find(d => r >= d.min && r < d.max) || null;
@@ -6584,37 +6611,37 @@ function pasoPlan(prog, plan, t, zonaActual, velActual) {
     if (tEnBloque >= dur) debeTerminar = true;
     etiqueta = 'Recuperación ' + velocidadObjetivo.toFixed(1) + ' km/h';
   } else if (b.tipo === 'zona') { // v158: mantener la zona ajustando la velocidad de a pasoKmh
-    const paso = b.pasoKmh > 0 ? b.pasoKmh : 0.1, zObj = b.zonaObjetivo;
+    const paso = b.pasoKmh > 0 ? b.pasoKmh : 0.1, rz = rangoZonaBloque(b), zNom = nombreZonaBloque(b); // v163: niveles 1..7
     let zVel = prog.zVel, zEstado = prog.zEstado || null, zDesde = prog.zDesde;
     if (zVel == null) zVel = (b.velInicialKmh > 0) ? b.velInicialKmh : ((velActual > 0) ? velActual : 6);
     const tope = b.topeKmh > 0 ? b.topeKmh : null;
     let aviso = '', zDir = prog.zDir || 1;
     const modo = modoZonaBloque(b), segBuscar = b.segBuscar > 0 ? b.segBuscar : (b.borde && b.segAbajo > 0 ? b.segAbajo : 30);
-    if (zonaActual != null && zonaActual > zObj) {
+    if (zonaActual != null && zonaActual > rz.hi) {
       zDir = -1; // v160: tocó la de arriba → en "oscilar" ahora va a buscar el borde de abajo
       if (zEstado !== 'arriba') { zEstado = 'arriba'; zDesde = t; }
       if (t - zDesde >= Math.max(1, b.segArriba)) { zVel = Math.max(1, zVel - paso); zDesde = t; }
-      aviso = ' · Z' + zonaActual + ': baja en ' + Math.max(0, Math.ceil(Math.max(1, b.segArriba) - (t - zDesde))) + 's';
-    } else if (zonaActual != null && zonaActual < zObj) {
+      aviso = ' · ' + nombreNivelZona(zonaActual) + ': baja en ' + Math.max(0, Math.ceil(Math.max(1, b.segArriba) - (t - zDesde))) + 's';
+    } else if (zonaActual != null && zonaActual < rz.lo) {
       zDir = 1;
       if (b.segAbajo > 0) {
         if (zEstado !== 'abajo') { zEstado = 'abajo'; zDesde = t; }
         if (t - zDesde >= b.segAbajo) { zVel = tope != null ? Math.min(tope, zVel + paso) : zVel + paso; zDesde = t; }
-        aviso = ' · Z' + zonaActual + ': sube en ' + Math.max(0, Math.ceil(b.segAbajo - (t - zDesde))) + 's';
-      } else { zEstado = null; zDesde = null; aviso = ' · Z' + zonaActual; }
-    } else if (zonaActual === zObj && modo !== 'zona') { // v160: dentro de la zona, ir hacia el borde
+        aviso = ' · ' + nombreNivelZona(zonaActual) + ': sube en ' + Math.max(0, Math.ceil(b.segAbajo - (t - zDesde))) + 's';
+      } else { zEstado = null; zDesde = null; aviso = ' · ' + nombreNivelZona(zonaActual); }
+    } else if (zonaActual != null && modo !== 'zona') { // v160: dentro de la zona, ir hacia el borde
       const dir = modo === 'arriba' ? 1 : modo === 'abajo' ? -1 : zDir;
       const est = dir > 0 ? 'buscaArriba' : 'buscaAbajo';
       if (zEstado !== est) { zEstado = est; zDesde = t; }
       if (t - zDesde >= segBuscar) { zVel = dir > 0 ? (tope != null ? Math.min(tope, zVel + paso) : zVel + paso) : Math.max(1, zVel - paso); zDesde = t; }
-      aviso = ' · Z' + zObj + ' ✓, buscando el borde de ' + (dir > 0 ? 'arriba: sube' : 'abajo: baja') + ' en ' + Math.max(0, Math.ceil(segBuscar - (t - zDesde))) + 's';
-    } else { zEstado = null; zDesde = null; if (zonaActual === zObj) aviso = ' · en Z' + zObj + ' ✓'; }
+      aviso = ' · ' + zNom + ' ✓, buscando el borde de ' + (dir > 0 ? 'arriba: sube' : 'abajo: baja') + ' en ' + Math.max(0, Math.ceil(segBuscar - (t - zDesde))) + 's';
+    } else { zEstado = null; zDesde = null; if (zonaActual != null) aviso = ' · en ' + zNom + ' ✓'; }
     zVel = r1Plan(zVel);
     prog = { ...prog, zVel, zEstado, zDesde, zDir };
     velocidadObjetivo = zVel;
     segundosRestantes = b.duracionSeg - tEnBloque;
     if (tEnBloque >= b.duracionSeg) debeTerminar = true;
-    etiqueta = 'Mantener Z' + zObj + aviso;
+    etiqueta = 'Mantener ' + zNom + aviso;
   } else if (b.tipo === 'incremental') {
     const esc = Math.floor(tEnBloque / b.duracionEscalonSeg);
     if (b.finPor === 'zona') {
@@ -6623,12 +6650,12 @@ function pasoPlan(prog, plan, t, zonaActual, velActual) {
       // Ahora no pasa de topeIncremental(b) y se queda ahí hasta que se sostiene la zona.
       const tope = topeIncremental(b), bruto = b.velInicialKmh + esc * Math.abs(b.incrementoKmh);
       velocidadObjetivo = r1Plan(tope != null ? Math.min(tope, bruto) : bruto);
-      if (zonaActual != null && zonaActual >= b.zonaObjetivo) {
+      if (zonaActual != null && zonaActual >= rangoZonaBloque(b).lo) { // v163: niveles 1..7
         if (inicioZonaSeg == null) inicioZonaSeg = t;
         sostenidoSeg = t - inicioZonaSeg;
         if (sostenidoSeg >= segSostenerZona(b)) { debeTerminar = true; cumplioObjetivo = true; }
       } else { inicioZonaSeg = null; sostenidoSeg = 0; }
-      etiqueta = 'Incremental hasta Z' + b.zonaObjetivo + (tope != null && bruto >= tope ? ' · en el tope (' + tope.toFixed(1) + ' km/h)' : ' · escalón ' + (esc + 1));
+      etiqueta = 'Incremental hasta ' + nombreZonaBloque(b) + (tope != null && bruto >= tope ? ' · en el tope (' + tope.toFixed(1) + ' km/h)' : ' · escalón ' + (esc + 1));
     } else {
       const nEsc = escalonesDeBloque(b);
       const bruto = b.velInicialKmh + esc * incrementoDireccional(b);
@@ -6671,13 +6698,13 @@ function descripcionUnaVez(b, plan) {
   const min = (duracionUnaVez(b, plan) / 60);
   const dur = (Math.round(min * 10) / 10) + ' min';
   if (b.tipo === 'constante') return 'Constante ' + b.velocidadKmh.toFixed(1) + ' km/h · ' + dur;
-  if (b.tipo === 'zona') return 'Mantener Z' + b.zonaObjetivo + TXT_MODO_ZONA[modoZonaBloque(b)] + ' · ' + dur + ' · ' + (b.velInicialKmh > 0 ? 'arranca a ' + b.velInicialKmh.toFixed(1) + ' km/h' : 'sigue con la velocidad que traía') +
+  if (b.tipo === 'zona') return 'Mantener ' + nombreZonaBloque(b) + TXT_MODO_ZONA[modoZonaBloque(b)] + ' · ' + dur + ' · ' + (b.velInicialKmh > 0 ? 'arranca a ' + b.velInicialKmh.toFixed(1) + ' km/h' : 'sigue con la velocidad que traía') +
     ' · −' + String(b.pasoKmh || 0.1).replace('.', ',') + ' tras ' + Math.max(1, b.segArriba) + ' s arriba' +
     (b.segAbajo > 0 ? ', +' + String(b.pasoKmh || 0.1).replace('.', ',') + ' tras ' + b.segAbajo + ' s abajo' : ', no sube') +
     (modoZonaBloque(b) !== 'zona' ? ' · se acerca al borde cada ' + (b.segBuscar > 0 ? b.segBuscar : 30) + ' s' : '') + (b.topeKmh > 0 ? ' · tope ' + b.topeKmh.toFixed(1) : ''); // v158
   if (b.tipo === 'incremental') {
     if (b.finPor === 'zona') return 'Incremental desde ' + b.velInicialKmh.toFixed(1) + ' km/h (+' + b.incrementoKmh +
-      ' cada ' + fmtSegEscalon(b.duracionEscalonSeg) + ')' + (segSostenerZona(b) > 0 ? ' hasta sostener Z' + b.zonaObjetivo + ' ' + segSostenerZona(b) + 's · ' : ' hasta tocar Z' + b.zonaObjetivo + ' · ') +
+      ' cada ' + fmtSegEscalon(b.duracionEscalonSeg) + ')' + (segSostenerZona(b) > 0 ? ' hasta sostener ' + nombreZonaBloque(b) + ' ' + segSostenerZona(b) + 's · ' : ' hasta tocar ' + nombreZonaBloque(b) + ' · ') +
       (topeIncremental(b) != null ? 'tope ' + topeIncremental(b).toFixed(1) + ' km/h' : '⚠️ sin tope') + ' · duración variable';
     // el signo que se muestra es el real (según Desde/Hasta), no el que haya tipeado el
     // usuario en el campo Incremento — ver incrementoDireccional() (v72).
@@ -6807,7 +6834,11 @@ function avisoEscalonCorto(b) {
 function editarCampoBloque(i, campo, valor) {
   // v158: "Arranca a" vacío (o 0) en Mantener zona = sigue con la velocidad que traía
   if (campo === 'velInicialKmh' && planEnEdicion.bloques[i].tipo === 'zona' && !(parseFloat(valor) > 0)) { planEnEdicion.bloques[i].velInicialKmh = null; renderConstructorPlan(); return; }
-  if (campo === 'zonaObjetivo') { planEnEdicion.bloques[i][campo] = parseInt(valor, 10); renderConstructorPlan(); return; }
+  if (campo === 'zonaObjetivo') { // v163: '5a'/'5b'/'5c' = Z5 con subzona
+    const bq = planEnEdicion.bloques[i], z = parseInt(valor, 10), sub = String(valor).charAt(1);
+    bq.zonaObjetivo = z; if (z === 5 && 'abc'.includes(sub) && sub) bq.subZona = sub; else delete bq.subZona;
+    renderConstructorPlan(); return;
+  }
   if (campo === 'apuntar') { // v160
     const bq = planEnEdicion.bloques[i];
     if (!(bq.segBuscar > 0)) bq.segBuscar = (bq.borde && bq.segAbajo > 0) ? bq.segAbajo : 30;
@@ -6854,7 +6885,7 @@ function renderConstructorPlan() {
           '<div><label>Desde (km/h)</label><input type="number" step="0.1" value="' + b.velInicialKmh + '" onchange="editarCampoBloque(' + i + ',\'velInicialKmh\',this.value)"></div>' +
           (b.finPor === 'zona'
             ? '<div><label>Hasta zona</label><select onchange="editarCampoBloque(' + i + ',\'zonaObjetivo\',this.value)">' +
-              [2,3,4,5].map(z => '<option value="' + z + '"' + (b.zonaObjetivo === z ? ' selected' : '') + '>Z' + z + '</option>').join('') + '</select></div>'
+              opcionesZonaBloque(b, 2) + '</select></div>'
             : '<div><label>Hasta (km/h)</label><input type="number" step="0.1" value="' + b.velFinalKmh + '" onchange="editarCampoBloque(' + i + ',\'velFinalKmh\',this.value)"></div>') +
           '</div>' +
           '<div class="fila" style="margin-top:6px;">' +
@@ -6868,16 +6899,16 @@ function renderConstructorPlan() {
       } else if (b.tipo === 'zona') { // v158
         const inp = (lab, campo, val, extra) => '<div><label>' + lab + '</label><input type="number" ' + extra + ' value="' + val + '" onchange="editarCampoBloque(' + i + ',\'' + campo + '\',this.value)"></div>';
         html += '<div class="fila" style="margin-top:6px;"><div><label>Zona a mantener</label><select onchange="editarCampoBloque(' + i + ',\'zonaObjetivo\',this.value)">' +
-            [1,2,3,4,5].map(z => '<option value="' + z + '"' + (b.zonaObjetivo === z ? ' selected' : '') + '>Z' + z + '</option>').join('') + '</select></div>' +
+            opcionesZonaBloque(b, 1) + '</select></div>' +
             inp('Duración (seg)', 'duracionSeg', b.duracionSeg, 'step="30" min="0" inputmode="numeric"') + '</div>' +
           '<label style="margin-top:6px;">Apuntar a</label><select onchange="editarCampoBloque(' + i + ',\'apuntar\',this.value)">' + // v159, v160
-            [['zona', 'Toda la zona (se queda donde entra)'], ['arriba', 'El borde de arriba (roza la Z' + (b.zonaObjetivo + 1) + ')'],
-             ['abajo', 'El borde de abajo (roza la Z' + (b.zonaObjetivo - 1) + ')'], ['oscilar', 'Oscilar entre los dos bordes']]
+            [['zona', 'Toda la zona (se queda donde entra)'], ['arriba', 'El borde de arriba' + (rangoZonaBloque(b).hi < 7 ? ' (roza la ' + nombreNivelBorde(rangoZonaBloque(b).hi + 1) + ')' : '')],
+             ['abajo', 'El borde de abajo' + (rangoZonaBloque(b).lo > 1 ? ' (roza la ' + nombreNivelBorde(rangoZonaBloque(b).lo - 1) + ')' : '')], ['oscilar', 'Oscilar entre los dos bordes']]
               .map(o => '<option value="' + o[0] + '"' + (modoZonaBloque(b) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>' +
           '<div class="fila" style="margin-top:6px;">' + inp('Bajar tras (seg arriba)', 'segArriba', Math.max(1, b.segArriba), 'step="1" min="1" inputmode="numeric"') +
             inp('Subir tras (seg abajo)', 'segAbajo', b.segAbajo || 0, 'step="5" min="0" inputmode="numeric"') + '</div>' +
           (modoZonaBloque(b) !== 'zona' ? '<div class="fila" style="margin-top:6px;">' + inp('Acercarse al borde cada (seg)', 'segBuscar', b.segBuscar > 0 ? b.segBuscar : 30, 'step="5" min="1" inputmode="numeric"') + // v160
-            '<div class="estado-conexion" style="align-self:end;">Dentro de la Z' + b.zonaObjetivo + ', un paso hacia el borde cada tanto. Más largo = más suave.</div></div>' : '') +
+            '<div class="estado-conexion" style="align-self:end;">Dentro de la ' + nombreZonaBloque(b) + ', un paso hacia el borde cada tanto. Más largo = más suave.</div></div>' : '') +
           '<div class="fila" style="margin-top:6px;">' + inp('Paso (km/h)', 'pasoKmh', b.pasoKmh || 0.1, 'step="0.1" min="0.1" inputmode="decimal"') +
             inp('Arranca a (km/h)', 'velInicialKmh', b.velInicialKmh > 0 ? b.velInicialKmh : '', 'step="0.1" min="0" inputmode="decimal" placeholder="la que traía"') + '</div>' +
           '<div class="fila" style="margin-top:6px;">' + inp('Tope (km/h)', 'topeKmh', b.topeKmh > 0 ? b.topeKmh : '', 'step="0.1" min="0" inputmode="decimal" placeholder="sin tope"') +
@@ -7645,8 +7676,10 @@ function dibujarHaloZona(ctx, w, h) {
     latido = Math.min(1, Math.exp(-t * 9) + 0.5 * Math.exp(-Math.pow((t - 0.28) * 14, 2)));
   }
   const g = ctx.createRadialGradient(w / 2, h * 0.55, Math.min(w, h) * 0.35, w / 2, h * 0.55, Math.max(w, h) * 0.75);
-  g.addColorStop(0, hexRgba(COLORES_ZONA_HEX[z - 1], 0));
-  g.addColorStop(1, hexRgba(COLORES_ZONA_HEX[z - 1], 0.14 + 0.2 * latido));
+  let colH = COLORES_ZONA_HEX[z - 1];
+  if (z === 5 && vistaZonas === 7 && zonas.umbralPulso && actual.pulso) { const zv = zonaVistaPulso(actual.pulso, zonas.umbralPulso); if (zv && COLORES_HEX_ZONA7[zv.id]) colH = COLORES_HEX_ZONA7[zv.id]; } // v163
+  g.addColorStop(0, hexRgba(colH, 0));
+  g.addColorStop(1, hexRgba(colH, 0.14 + 0.2 * latido));
   ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
 }
 // v93: ritmo, km/h, distancia, pendiente, pulso y zona sobre la escena
@@ -10448,7 +10481,7 @@ function tick() {
   if (testVmaActivo && testVmaCfg) actualizarTestVma(t);
   if (testUmbralActivo) actualizarTestUmbral(t);
   if (planActivo) {
-    const zonaParaPlan = (zonas.umbralPulso && actual.pulso) ? zonaPorPulso(actual.pulso, zonas.umbralPulso) : null;
+    const zonaParaPlan = (zonas.umbralPulso && actual.pulso) ? nivelZonaPulso(actual.pulso, zonas.umbralPulso) : null; // v163: 1..7 (5a=5, 5b=6, 5c=7)
     actualizarPlan(t, zonaParaPlan);
   }
   // v125: parado al costado de la cinta entre pasadas → no se mueve (la cinta sí, él no)
