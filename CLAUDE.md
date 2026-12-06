@@ -22,6 +22,8 @@ Correr en cinta, pista, sendero o al aire libre: pulso y cadencia por BLE (HRM-P
 - v161: 🧊 vista 3D (WebGL) del Recorrido: bloque `/*GLR-INI*/…/*GLR-FIN*/` = el `GLR` de Bici (v210) con un **corredor** en vez del ciclista (poses del Editor por `S.pose` = `poseCorredor3D`; el adelante-atrás se calcula, el costado y la altura son las del Editor), llegada (`S.meta`) y cámara lateral (`camMode` 5). No es copia exacta: lo que se mejore en Bici se trae a mano. `dibujarRutaGL` (desde `dibujarEscenaRuta`) arma los datos; si falla, `glVivoFalla` y vuelve a `roadBands`. Claves `correr_gl_ruta`, `correr_gl_cam`. Faltan pista, sendero y Carrera virtual en 3D.
 - Problema conocido: el umbral calculado solo puede quedar muy por debajo de la VMA medida (toma el esfuerzo más largo). Revisarlo antes de tocar las zonas.
 
+- **Barra de zonas del HUD** (v166): escala real del 70 % al 112 % del pulso de umbral (`CINTA_DESDE`/`CINTA_HASTA`), cada tramo con el ancho de su zona, la marca continua (`posCintaPulso`; sin banda, `posCintaRitmo` dentro de la zona de ritmo) y los pulsos de los bordes debajo. Con 7 zonas 5a/5b/5c son rojo, magenta y violeta (`COLOR_ZONA`, `COLORES_HEX_ZONA7`). Pruebas: `node tests/cinta.js`, `node tests/zonas.js`.
+
 ## Quién y cómo trabajamos
 
 - Usuario: Hugo (profe de educación física y entrenador de triatlón en Ushuaia). Escribe en castellano rioplatense; la app, los textos y los comentarios del código también van en rioplatense.

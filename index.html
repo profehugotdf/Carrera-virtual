@@ -115,7 +115,9 @@
 
   /* ---- HUD ---- */
   .cinta-ritmo{position:relative; height:14px; border-radius:8px; overflow:hidden; margin:6px 0 16px;
-    background:linear-gradient(90deg, var(--z1) 0 20%, var(--z2) 20% 40%, var(--z3) 40% 60%, var(--z4) 60% 80%, var(--z5) 80% 100%);}
+    background:linear-gradient(90deg, var(--z1) 0 35.7%, var(--z2) 35.7% 47.6%, var(--z3) 47.6% 59.5%, var(--z4) 59.5% 71.4%, var(--z5) 71.4% 100%);}   /* v166: ancho proporcional (70–112 % del umbral) */
+  .cinta-ticks{position:relative; height:12px; margin:-12px 0 6px; font-family:var(--mono); font-size:9px; color:var(--muted);}
+  .cinta-ticks span{position:absolute; transform:translateX(-50%); white-space:nowrap;}
   .cinta-marker{position:absolute; top:-4px; width:3px; height:22px; background:#fff; border-radius:2px;
     box-shadow:0 0 6px rgba(255,255,255,0.8); transition:left 0.4s ease;}
   .hud-grid{display:grid; grid-template-columns:1fr 1fr; gap:10px;}
@@ -277,7 +279,7 @@
 <body>
 
 <header>
-  <div class="titulowrap"><h1>Correr</h1><span class="ver">v165</span></div>
+  <div class="titulowrap"><h1>Correr</h1><span class="ver">v166</span></div>
   <span id="hdrFecha" style="font-size:11px;color:var(--muted);font-family:var(--mono);"></span>
 </header>
 
@@ -629,6 +631,7 @@
     <div class="card">
       <h2>Sesión en vivo</h2>
       <div class="cinta-ritmo"><div class="cinta-marker" id="cintaMarker" style="left:50%;"></div></div>
+      <div class="cinta-ticks" id="cintaTicks"></div>
       <!-- v117: vista de carrera del plan -->
       <div id="tilePace" class="vista-pp" style="display:none;">
         <div class="pp-obj" id="ppObj">--:--</div>
@@ -3671,6 +3674,13 @@
        correr_sesiones de localStorage, que puede no entrar si el espacio compartido está lleno. Ahora actualizarFormaCompartida
        anota calorias = caloriasEst (metabólicas, con el peso; sin peso no se anota) y repararCaloriasForma() completa al abrir la
        app las entradas de Correr que no las tienen, tomándolas de la sesión guardada en la base.
+   v166: BARRA DE ZONAS DEL HUD CON ESCALA REAL Y COLORES DE 7 ZONAS DISTINGUIBLES (Hugo, 6-dic, con captura de Sesión: "que la marca de
+       pulsaciones recorra las zonas de colores con precisión, y que los colores se diferencien según estén configuradas las zonas, 5 o 7").
+       La marca saltaba al centro de la zona y todas las zonas medían lo mismo. Ahora la barra va del 70 % al 112 % del pulso de umbral con
+       cada tramo de su ancho real (Z1 es la más ancha, 5a y 5b las más finas), la marca se mueve pareja con el pulso y cambia de color justo
+       en el borde, y debajo de la barra aparecen los pulsos (bpm) de los bordes. Sin banda, la marca va dentro del tramo de la zona de ritmo.
+       Con 7 zonas, 5a/5b/5c eran tres rojos casi iguales: ahora rojo, magenta y violeta (también en la escena, el número de pulso y las
+       tablas). Con 5 zonas, la Z5 sigue roja. Prueba: node tests/cinta.js.
    v165: ZONAS DE PULSO IGUALES A LAS DE FRIEL PARA CORRER Y SIN NOMBRES ENGAÑOSOS (Hugo, 6-dic, con captura de Zonas: "si tomo la
        denominación de umbral de la división de 5 zonas 141-148 y en 7 zonas 149-154, ¿no es un error?"; después: "quiero que la
        determinación de zonas sea consistente y adecuada para cada disciplina y que no genere confusiones a la hora de ver los datos
@@ -3751,7 +3761,7 @@ const HR_ZONAS = [
   { z: 4, label: 'Subumbral',    min: 0.95, max: 1.00 },
   { z: 5, label: 'Umbral y superior', min: 1.00, max: Infinity },
 ];
-const COLOR_ZONA = { 1: 'var(--z1)', 2: 'var(--z2)', 3: 'var(--z3)', 4: 'var(--z4)', 5: 'var(--z5)', '5a': '#FF8A80', '5b': '#FF5A5F', '5c': '#C62828' };
+const COLOR_ZONA = { 1: 'var(--z1)', 2: 'var(--z2)', 3: 'var(--z3)', 4: 'var(--z4)', 5: 'var(--z5)', '5a': '#FF5A5F', '5b': '#E8317A', '5c': '#A855F7' };
 /* v120: vista de 7 zonas (Friel). Es SOLO de visualización: la lógica (pasadas, plan, animación,
    colores de la escena) sigue usando las 5 zonas. Z1–Z4 tienen los mismos límites en las dos
    vistas; la Z5 se parte en 5a (umbral), 5b (capacidad aeróbica / VO2máx) y 5c (anaeróbico).
@@ -3774,7 +3784,8 @@ const PACE_ZONAS_7 = [
   { id: '5b', z: 5, label: 'Capacidad aeróbica', min: 0.90, max: 0.97 },
   { id: '5c', z: 5, label: 'Anaeróbico',         min: 0,    max: 0.90 },
 ];
-const COLORES_HEX_ZONA7 = { '5a': '#FF8A80', '5b': '#FF5A5F', '5c': '#C62828' };
+/* v166: rojo, magenta y violeta (antes tres rojos casi iguales; COLOR_ZONA usa los mismos) */
+const COLORES_HEX_ZONA7 = { '5a': '#FF5A5F', '5b': '#E8317A', '5c': '#A855F7' };
 let vistaZonas = 5; // se lee del almacenamiento junto con las zonas
 function zonasPulsoVista() { return vistaZonas === 7 ? HR_ZONAS_7 : HR_ZONAS.map(d => ({ ...d, id: String(d.z) })); }
 function zonasRitmoVista() { return vistaZonas === 7 ? PACE_ZONAS_7 : PACE_ZONAS.map(d => ({ ...d, id: String(d.z) })); }
@@ -4340,11 +4351,35 @@ function setVistaZonas(n) {
   vistaZonas = n === 7 ? 7 : 5; lsSet(K_VISTA_ZONAS, vistaZonas);
   renderZonas(); actualizarCintaZonas();
 }
-// barra de colores del HUD: 5 o 7 tramos según la vista
+/* v166: LA BARRA DE COLORES DEL HUD ES UNA ESCALA REAL (Hugo, 6-dic: "que la marca de pulsaciones recorra las zonas de colores con precisión,
+   y que los colores se diferencien según estén configuradas las zonas, 5 o 7"). Antes cada zona ocupaba un quinto (o un séptimo) y la marca
+   saltaba al CENTRO de la zona: con 140 o con 147 lpm quedaba en el mismo lugar. Ahora la barra va de CINTA_DESDE a CINTA_HASTA del pulso de
+   umbral y cada tramo mide lo que mide la zona, así que la marca se mueve pareja con el pulso y pisa el borde justo cuando el color cambia.
+   Con ritmo (sin banda) la marca avanza dentro del tramo de la zona de ritmo en que va. Debajo, los pulsos de los bordes de las zonas. */
+const CINTA_DESDE = 0.70, CINTA_HASTA = 1.12;
+function pctCinta(ratio) { return Math.max(0, Math.min(100, (ratio - CINTA_DESDE) / (CINTA_HASTA - CINTA_DESDE) * 100)); }
+// tramos [{id, d, desde, hasta}] en % de la barra, según la lista de zonas de pulso de la vista
+function geometriaCinta(lista) {
+  return lista.map((d) => ({ id: d.id, d, desde: pctCinta(Math.max(d.min, CINTA_DESDE)), hasta: pctCinta(Math.min(d.max, CINTA_HASTA)) }));
+}
+// posición (%) de la marca por pulso
+function posCintaPulso(pulso, umbral) { return pctCinta(pulso / umbral); }
+// posición (%) por ritmo: dentro del tramo de su zona, de la frontera lenta a la rápida (ratio = ritmo / ritmo de umbral; más alto = más lento)
+const RITMO_LENTO_MAX = 1.45, RITMO_RAPIDO_MIN = 0.80;
+function posCintaRitmo(ratio, listaRitmo, tramos) {
+  const z = listaRitmo.find((d) => ratio >= d.min && ratio < d.max); if (!z) return null;
+  const t = tramos.find((x) => x.id === z.id); if (!t) return null;
+  const lento = Math.min(z.max, RITMO_LENTO_MAX), rapido = Math.max(z.min, RITMO_RAPIDO_MIN);
+  const f = lento > rapido ? Math.max(0, Math.min(1, (lento - ratio) / (lento - rapido))) : 0.5;
+  return t.desde + f * (t.hasta - t.desde);
+}
+// barra de colores del HUD: 5 o 7 tramos según la vista, con los bordes en bpm debajo
 function actualizarCintaZonas() {
   const el = document.querySelector('.cinta-ritmo'); if (!el) return;
-  const lista = zonasPulsoVista(), n = lista.length;
-  el.style.background = 'linear-gradient(90deg, ' + lista.map((d, i) => colorZonaVista(d) + ' ' + (i * 100 / n) + '% ' + ((i + 1) * 100 / n) + '%').join(', ') + ')';
+  const tramos = geometriaCinta(zonasPulsoVista());
+  el.style.background = 'linear-gradient(90deg, ' + tramos.map((t) => colorZonaVista(t.d) + ' ' + t.desde.toFixed(2) + '% ' + t.hasta.toFixed(2) + '%').join(', ') + ')';
+  const ticks = document.getElementById('cintaTicks'); if (!ticks) return;
+  ticks.innerHTML = zonas.umbralPulso ? tramos.slice(1).map((t) => '<span style="left:' + t.desde.toFixed(2) + '%">' + Math.ceil(zonas.umbralPulso * t.d.min - 1e-9) + '</span>').join('') : '';
 }
 let perfil = lsGet(K_PERFIL, { pesoKg: null }); // v81
 // Fallback a entrenamiento_perfil (Plan de Ciclos) si Correr todavía no tiene peso propio —
@@ -10621,7 +10656,11 @@ function tick() {
     const zv = (zonas.umbralPulso && pulso) ? zonaVistaPulso(pulso, zonas.umbralPulso) : zonaVistaRitmo(ritmoSegKm, zonas.umbralRitmoSegKm);
     const lista = zonasPulsoVista(), idx = zv ? lista.findIndex(d => d.id === zv.id) : zonaActual - 1;
     document.getElementById('zonaActualTxt').textContent = zv ? ('Z' + zv.id + ' — ' + zv.label) : ('Z' + zonaActual + ' — ' + PACE_ZONAS.find(p => p.z === zonaActual).label);
-    document.getElementById('cintaMarker').style.left = (idx + 0.5) * 100 / lista.length + '%';
+    // v166: posición continua en la escala (por pulso; sin banda, dentro del tramo de la zona de ritmo)
+    const tramosC = geometriaCinta(lista), tI = tramosC[Math.max(0, idx)];
+    let posC = (zonas.umbralPulso && pulso) ? posCintaPulso(pulso, zonas.umbralPulso) : posCintaRitmo(ritmoSegKm / zonas.umbralRitmoSegKm, zonasRitmoVista(), tramosC);
+    if (posC == null) posC = tI.desde + (tI.hasta - tI.desde) / 2;
+    document.getElementById('cintaMarker').style.left = 'calc(' + posC.toFixed(2) + '% - 1.5px)';
   } else {
     document.getElementById('zonaActualTxt').textContent = 'Cargá un umbral en "Zonas" para verla';
   }
