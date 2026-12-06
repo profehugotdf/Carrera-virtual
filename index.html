@@ -277,7 +277,7 @@
 <body>
 
 <header>
-  <div class="titulowrap"><h1>Correr</h1><span class="ver">v164</span></div>
+  <div class="titulowrap"><h1>Correr</h1><span class="ver">v165</span></div>
   <span id="hdrFecha" style="font-size:11px;color:var(--muted);font-family:var(--mono);"></span>
 </header>
 
@@ -3671,6 +3671,16 @@
        correr_sesiones de localStorage, que puede no entrar si el espacio compartido está lleno. Ahora actualizarFormaCompartida
        anota calorias = caloriasEst (metabólicas, con el peso; sin peso no se anota) y repararCaloriasForma() completa al abrir la
        app las entradas de Correr que no las tienen, tomándolas de la sesión guardada en la base.
+   v165: ZONAS DE PULSO IGUALES A LAS DE FRIEL PARA CORRER Y SIN NOMBRES ENGAÑOSOS (Hugo, 6-dic, con captura de Zonas: "si tomo la
+       denominación de umbral de la división de 5 zonas 141-148 y en 7 zonas 149-154, ¿no es un error?"; después: "quiero que la
+       determinación de zonas sea consistente y adecuada para cada disciplina y que no genere confusiones a la hora de ver los datos
+       en Garmin"). Dos cosas: (1) los cortes estaban un punto corridos (89/94/99 % del umbral; Friel y las zonas por % de LTHR de Garmin:
+       90/95/100), ahora 90/95/100, con 5b en 103 y 5c en 106 como antes; con umbral 150: Z3 135–142, Z4 143–149 y Z5a desde 150;
+       (2) en 5 zonas la Z4 se llamaba "Umbral" (está por DEBAJO del umbral) y la Z5 "Anaeróbico" (incluye el umbral y la capacidad
+       aeróbica): ahora Z4 "Subumbral" y Z5 "Umbral y superior", igual que la Z4 de la vista de 7 zonas. Los ritmos: Z4 "Subumbral" y
+       Z5 "Umbral y más rápido" (sus límites no se tocan). Las zonas se calculan al mostrar, no están guardadas en las sesiones: el
+       historial se reclasifica solo. Los bloques de plan por zona y la recuperación de las pasadas usan estas tablas, así que sus
+       bordes cambian 1–2 lpm. Mismas tablas en Bici, Kayak y Mi plan (CLAUDE.md, "Zonas de pulso").
 */
 
 /* ---------------- CLAVES DE ALMACENAMIENTO ---------------- */
@@ -3728,15 +3738,18 @@ const PACE_ZONAS = [
   { z: 1, label: 'Recuperación', min: 1.29, max: Infinity },
   { z: 2, label: 'Aeróbico',     min: 1.14, max: 1.29 },
   { z: 3, label: 'Tempo',        min: 1.06, max: 1.14 },
-  { z: 4, label: 'Umbral',       min: 1.00, max: 1.06 },
-  { z: 5, label: 'Anaeróbico',   min: 0,    max: 1.00 },
+  { z: 4, label: 'Subumbral',    min: 1.00, max: 1.06 },
+  { z: 5, label: 'Umbral y más rápido', min: 0, max: 1.00 },   // v165: antes 'Umbral' (Z4) y 'Anaeróbico' (Z5), nombres que no son los de Friel
 ];
+/* v165: pulso por zona = tabla de Friel para CORRER (% del pulso de umbral, LTHR): Z1 <85, Z2 85–89, Z3 90–94, Z4 95–99, Z5a 100–102,
+   5b 103–106, 5c >106; los cortes son 85 / 90 / 95 / 100 / 103 / 106. Antes estaban corridos un punto (89 / 94 / 99), de modo que el
+   pulso de umbral exacto caía en la Z5 un lpm antes que en Friel y que en las zonas por % de LTHR de Garmin. Ver "Zonas de pulso" en CLAUDE.md. */
 const HR_ZONAS = [
   { z: 1, label: 'Recuperación', min: 0,    max: 0.85 },
-  { z: 2, label: 'Aeróbico',     min: 0.85, max: 0.89 },
-  { z: 3, label: 'Tempo',        min: 0.89, max: 0.94 },
-  { z: 4, label: 'Umbral',       min: 0.94, max: 0.99 },
-  { z: 5, label: 'Anaeróbico',   min: 0.99, max: Infinity },
+  { z: 2, label: 'Aeróbico',     min: 0.85, max: 0.90 },
+  { z: 3, label: 'Tempo',        min: 0.90, max: 0.95 },
+  { z: 4, label: 'Subumbral',    min: 0.95, max: 1.00 },
+  { z: 5, label: 'Umbral y superior', min: 1.00, max: Infinity },
 ];
 const COLOR_ZONA = { 1: 'var(--z1)', 2: 'var(--z2)', 3: 'var(--z3)', 4: 'var(--z4)', 5: 'var(--z5)', '5a': '#FF8A80', '5b': '#FF5A5F', '5c': '#C62828' };
 /* v120: vista de 7 zonas (Friel). Es SOLO de visualización: la lógica (pasadas, plan, animación,
@@ -3745,10 +3758,10 @@ const COLOR_ZONA = { 1: 'var(--z1)', 2: 'var(--z2)', 3: 'var(--z3)', 4: 'var(--z
    Pulso como fracción del umbral; ritmo como fracción del ritmo umbral (más alto = más lento). */
 const HR_ZONAS_7 = [
   { id: '1',  z: 1, label: 'Recuperación',       min: 0,    max: 0.85 },
-  { id: '2',  z: 2, label: 'Aeróbico',           min: 0.85, max: 0.89 },
-  { id: '3',  z: 3, label: 'Tempo',              min: 0.89, max: 0.94 },
-  { id: '4',  z: 4, label: 'Subumbral',          min: 0.94, max: 0.99 },
-  { id: '5a', z: 5, label: 'Umbral',             min: 0.99, max: 1.03 },
+  { id: '2',  z: 2, label: 'Aeróbico',           min: 0.85, max: 0.90 },
+  { id: '3',  z: 3, label: 'Tempo',              min: 0.90, max: 0.95 },
+  { id: '4',  z: 4, label: 'Subumbral',          min: 0.95, max: 1.00 },
+  { id: '5a', z: 5, label: 'Umbral',             min: 1.00, max: 1.03 },
   { id: '5b', z: 5, label: 'Capacidad aeróbica', min: 1.03, max: 1.06 },
   { id: '5c', z: 5, label: 'Anaeróbico',         min: 1.06, max: Infinity },
 ];
