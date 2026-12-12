@@ -6,8 +6,11 @@ const codigo = cut('const HR_ZONAS_7 = [', 'const PACE_ZONAS_7') +
   cut('function rangoZonaBloque(b)', 'function nombreNivelBorde') +
   cut('function escalonesDeBloque', 'function duracionTotalPlan') +
   cut('function segSostenerZona', 'function progresoInicial') +
-  cut('const FIT_CRC_T', 'function generarWorkoutFIT') + cut('// usa fitCrc', 'function nombrePlanReloj');
-const F = new Function(codigo + '; return {fitEntrenamiento, pasosRelojDePlan, fitCrc};')();
+  cut('const FIT_CRC_T', 'function generarWorkoutFIT') + cut('// usa fitCrc', 'function nombrePlanReloj') +
+  cut('const HR_ZONAS = [', 'const COLOR_ZONA') + cut('function segAMMSS(', '\n}\n') + '\n}\n' + cut('function nombreDist(', '\n') +
+  cut('function pasosRelojDePasadas', 'async function exportarPasadasReloj') +
+  'function psObjetivo(b, j) { return b.fuente === "seq" ? 300 + 5 * j : b.ritmoManual; }\n';
+const F = new Function(codigo + '; return {fitEntrenamiento, pasosRelojDePlan, fitCrc, pasosRelojDePasadas};')();
 
 // decodificador mínimo, independiente del de la app
 function leerFit(u) {
@@ -79,4 +82,24 @@ assert.deepStrictEqual(p5.map(p => p.nombre), ['8,0 km/h', '8,5 km/h', '9,0 km/h
 // demasiados pasos → aviso
 const p6 = F.pasosRelojDePlan({ totalSeg: 600, repeticiones: 20, bloques: [plan.bloques[1]] }, {});
 assert(p6.pasos.length > 50 && p6.avisos.some(a => a.includes('hasta 50')));
+// v168: pasadas
+const cfg = { calentMin: 10, tolSeg: 8, bloques: [
+  { n: 5, dist: 400, fuente: 'manual', ritmoManual: 240, recup: 'z2' },
+  { n: 3, dist: 1000, fuente: 'seq', recup: 'tiempo', recupSeg: 120 } ] };
+const pp = F.pasosRelojDePasadas(cfg, { umbral: 150 });
+assert.strictEqual(pp.avisos.length, 0);
+assert.deepStrictEqual(pp.pasos.map(p => p.durTipo), ['tiempo', 'distancia', 'pulsoMenor', 'distancia', 'repetir', 'pulsoMenor', 'distancia', 'tiempo', 'distancia', 'tiempo', 'distancia']);
+const mp = leerFit(F.fitEntrenamiento('Pasadas', pp.pasos)).filter(x => x.g === 27);
+assert.strictEqual(mp[0][7], 2); // calentamiento
+assert.strictEqual(mp[1][1], 1); assert.strictEqual(mp[1][2], 40000); // 400 m en cm
+// 4:00/km ± 8 s → 3,996–4,310 m/s
+assert.strictEqual(mp[1][5], Math.round(1000 / 248 * 1000)); assert.strictEqual(mp[1][6], Math.round(1000 / 232 * 1000));
+// recuperación hasta Z2: termina con pulso < 135 (techo de Z2 con umbral 150 = 134)
+assert.strictEqual(mp[2][1], 2); assert.strictEqual(mp[2][2], 235); assert.strictEqual(mp[2][7], 4);
+assert.strictEqual(mp[4][1], 6); assert.strictEqual(mp[4][2], 2); assert.strictEqual(mp[4][4], 4);
+assert.strictEqual(mp[6][2], 100000); assert.strictEqual(mp[7][2], 120000); // "en orden": cada una con su ritmo
+assert.notStrictEqual(mp[6][5], mp[8][5]);
+// sin umbral: recuperación por zona = 90 s, con aviso
+const ps = F.pasosRelojDePasadas({ calentMin: 0, tolSeg: 8, bloques: [cfg.bloques[0]] }, {});
+assert.strictEqual(ps.pasos[1].durTipo, 'tiempo'); assert.strictEqual(ps.pasos[1].durValor, 90); assert.strictEqual(ps.avisos.length, 1);
 console.log('exportar al reloj (.FIT) OK');

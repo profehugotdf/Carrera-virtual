@@ -279,7 +279,7 @@
 <body>
 
 <header>
-  <div class="titulowrap"><h1>Correr</h1><span class="ver">v167</span></div>
+  <div class="titulowrap"><h1>Correr</h1><span class="ver">v168</span></div>
   <span id="hdrFecha" style="font-size:11px;color:var(--muted);font-family:var(--mono);"></span>
 </header>
 
@@ -526,6 +526,8 @@
       <div class="estado-conexion" id="psCintaInfo" style="margin-top:4px;"></div>
       <label style="display:flex; gap:8px; align-items:flex-start; font-size:13px; margin-top:8px;"><input type="checkbox" id="psLanzada" style="width:auto; margin-top:3px;" checked onchange="psDesdeForm()"> Arranque lanzado: después del "¡Ya!", la pasada empieza a contar cuando llegás al 85 % del ritmo objetivo (no cuentan la reacción ni la aceleración)</label>
       <div class="estado-conexion" id="psResumen" style="margin-top:8px;"></div>
+      <button class="btn chico" onclick="exportarPasadasReloj()" style="margin-top:8px;">⌚ Mandar al reloj Garmin (.FIT)</button>
+      <div class="estado-conexion" id="psEstadoReloj" style="margin-top:6px;"></div>
     </div>
 
     <div class="card" id="cardFantasma">
@@ -3679,6 +3681,10 @@
        correr_sesiones de localStorage, que puede no entrar si el espacio compartido está lleno. Ahora actualizarFormaCompartida
        anota calorias = caloriasEst (metabólicas, con el peso; sin peso no se anota) y repararCaloriasForma() completa al abrir la
        app las entradas de Correr que no las tienen, tomándolas de la sesión guardada en la base.
+   v168: ⌚ PASADAS AL RELOJ GARMIN (Hugo, 12-dic: "¿estas pasadas se pueden mandar al garmin?"). Botón "⌚ Mandar al reloj Garmin
+       (.FIT)" en la tarjeta Pasadas (pasosRelojDePasadas, exportarPasadasReloj, entregarFitReloj compartido con el Plan por bloques):
+       entrada en calor, cada pasada por distancia con el ritmo objetivo ± la tolerancia, recuperación por tiempo o hasta bajar del
+       techo de Z1/Z2 (el reloj corta apenas baja), pasadas iguales con repetición y "en orden" una por una. Prueba: node tests/fit.js.
    v167: ⌚ EXPORTAR EL PLAN POR BLOQUES AL RELOJ GARMIN (Hugo, 12-dic: "¿puedo cargar o exportar un pace pro o un entrenamiento con
        intensidades o ritmos y pausas a mi reloj garmin armado en la app?"). Botón "⌚ Exportar al reloj Garmin (.FIT)" en el Plan por
        bloques: arma un archivo de entrenamiento .FIT (exportarPlanReloj, pasosRelojDePlan, fitEntrenamiento) y lo comparte o descarga.
@@ -6810,6 +6816,8 @@ function fitEntrenamiento(nombre, pasos, ahoraMs) {
     let dT = 5, dV = 0, tT = 2, tV = 0, lo = 0, hi = 0;
     if (p.durTipo === 'tiempo') { dT = 0; dV = Math.round(p.durValor * 1000); }
     else if (p.durTipo === 'pulsoMayor') { dT = 3; dV = Math.round(p.durValor) + 100; }
+    else if (p.durTipo === 'pulsoMenor') { dT = 2; dV = Math.round(p.durValor) + 100; } // v168: recuperación hasta una zona
+    else if (p.durTipo === 'distancia') { dT = 1; dV = Math.round(p.durValor * 100); } // v168: metros → cm
     else if (p.durTipo === 'repetir') { dT = 6; dV = p.durValor; tV = p.veces; }
     const o = p.objetivo;
     if (p.durTipo !== 'repetir' && o) {
@@ -6905,9 +6913,12 @@ async function exportarPlanReloj() {
   if (!plan || !plan.bloques.length) { toast('Primero armá el plan con al menos un bloque'); return; }
   const ritmo = document.getElementById('chkRelojRitmo') ? document.getElementById('chkRelojRitmo').checked : true;
   const { pasos, avisos } = pasosRelojDePlan(plan, { umbral: zonas.umbralPulso || null, ritmo });
-  const nombre = nombrePlanReloj();
-  const el = document.getElementById('estadoReloj');
-  if (pasos.length > FIT_MAX_PASOS) { if (el) el.textContent = '⚠️ ' + avisos.join(' '); toast('El plan tiene demasiados pasos para el reloj'); return; }
+  await entregarFitReloj(nombrePlanReloj(), pasos, avisos, 'estadoReloj');
+}
+// v168: arma el .FIT, dice cómo pasarlo al reloj y lo comparte (o lo descarga)
+async function entregarFitReloj(nombre, pasos, avisos, idEstado) {
+  const el = document.getElementById(idEstado);
+  if (pasos.length > FIT_MAX_PASOS) { if (el) el.textContent = '⚠️ ' + avisos.join(' '); toast('Demasiados pasos para el reloj'); return; }
   const bytes = fitEntrenamiento(nombre, pasos);
   const archivo = nombre.replace(/[^\wáéíóúñÁÉÍÓÚÑ ,.-]+/g, '').trim().replace(/\s+/g, '_') + '.fit';
   if (el) el.innerHTML = '✅ ' + pasos.length + ' pasos en <b>' + archivo + '</b>.' + (avisos.length ? '<br>⚠️ ' + avisos.join('<br>⚠️ ') : '') +
@@ -6918,6 +6929,44 @@ async function exportarPlanReloj() {
     if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: nombre }); return; }
   } catch (e) { if (e && e.name === 'AbortError') return; }
   descargarBlob(blob, archivo);
+}
+/* v168: ⌚ PASADAS AL RELOJ. Entrada en calor (tiempo), cada pasada por distancia con el ritmo objetivo ± la tolerancia,
+   recuperación por tiempo o hasta que el pulso baja del techo de Z1/Z2 (en el reloj termina apenas baja: no espera los 5 s
+   seguidos ni el mínimo de 30 s de la app; sin umbral, 90 s como en la app). Las pasadas iguales de un bloque van como
+   pasada + repetir (recuperación + pasada) n−1 veces; las "en orden", cada una con su ritmo. */
+function pasosRelojDePasadas(cfg, opts) {
+  const umbral = opts && opts.umbral, tol = cfg.tolSeg || 8, pasos = [], avisos = [];
+  const lim = z => { if (!umbral) return null; const zd = HR_ZONAS.find(x => x.z === z); return Math.ceil(umbral * zd.max) - 1; };
+  if (cfg.calentMin > 0) pasos.push({ nombre: 'Entrada en calor', durTipo: 'tiempo', durValor: cfg.calentMin * 60, objetivo: null, intensidad: 'calentamiento' });
+  const pasada = (b, obj) => ({ nombre: nombreDist(b.dist) + ' a ' + segAMMSS(obj), durTipo: 'distancia', durValor: b.dist,
+    objetivo: { tipo: 'velocidad', lo: 3600 / (obj + tol), hi: 3600 / Math.max(60, obj - tol) }, intensidad: 'activo' });
+  const recup = b => {
+    if (b.recup === 'tiempo') return { nombre: 'Recuperación', durTipo: 'tiempo', durValor: b.recupSeg || 90, objetivo: null, intensidad: 'recuperacion' };
+    const z = b.recup === 'z1' ? 1 : 2, l = lim(z);
+    if (!l) return { nombre: 'Recuperación', durTipo: 'tiempo', durValor: 90, objetivo: null, intensidad: 'recuperacion' };
+    return { nombre: 'Recuperar hasta Z' + z, durTipo: 'pulsoMenor', durValor: l + 1, objetivo: null, intensidad: 'recuperacion' };
+  };
+  if (cfg.bloques.some(b => b.recup !== 'tiempo') && !umbral) avisos.push('Sin umbral de pulso en Zonas: la recuperación por zona va como 90 s.');
+  cfg.bloques.forEach((b, bi) => {
+    const objs = []; for (let i = 0; i < b.n; i++) objs.push(psObjetivo(b, i));
+    if (objs.some(o => !o)) { avisos.push('Falta el ritmo del bloque ' + (bi + 1) + ' (armá el plan de carrera o poné el ritmo a mano).'); return; }
+    if (pasos.some(p => p.intensidad === 'activo')) pasos.push(recup(cfg.bloques[bi - 1] || b)); // entre bloques, la recuperación del bloque anterior (como la app)
+    const iguales = objs.every(o => o === objs[0]);
+    if (iguales) {
+      pasos.push(pasada(b, objs[0]));
+      if (b.n > 1) { const desde = pasos.length; pasos.push(recup(b), pasada(b, objs[0])); pasos.push({ nombre: '', durTipo: 'repetir', durValor: desde, veces: b.n - 1 }); }
+    } else objs.forEach((o, i) => { if (i) pasos.push(recup(b)); pasos.push(pasada(b, o)); });
+  });
+  if (pasos.length > FIT_MAX_PASOS) avisos.push('Quedan ' + pasos.length + ' pasos y el reloj acepta hasta ' + FIT_MAX_PASOS + ': usá menos pasadas "en orden" o pasadas más largas.');
+  return { pasos, avisos };
+}
+async function exportarPasadasReloj() {
+  if (!pasadasCfg.bloques.length) { toast('Primero cargá las pasadas'); return; }
+  const { pasos, avisos } = pasosRelojDePasadas(pasadasCfg, { umbral: zonas.umbralPulso || null });
+  if (!pasos.some(p => p.intensidad === 'activo')) { const el = document.getElementById('psEstadoReloj'); if (el) el.textContent = '⚠️ ' + avisos.join(' '); return; }
+  const sel = document.getElementById('psSelPlantilla'), pl = sel && sel.value ? lsGet(K_PASADAS_PLANTILLAS, []).find(x => x.id === sel.value) : null;
+  const n = pasadasCfg.bloques.reduce((a, b) => a + b.n, 0);
+  await entregarFitReloj(pl ? pl.nombre : 'Pasadas ' + n + 'x', pasos, avisos, 'psEstadoReloj');
 }
 
 function togglePlan() {
