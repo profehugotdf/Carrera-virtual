@@ -279,7 +279,7 @@
 <body>
 
 <header>
-  <div class="titulowrap"><h1>Correr</h1><span class="ver">v166</span></div>
+  <div class="titulowrap"><h1>Correr</h1><span class="ver">v167</span></div>
   <span id="hdrFecha" style="font-size:11px;color:var(--muted);font-family:var(--mono);"></span>
 </header>
 
@@ -358,6 +358,11 @@
             <div class="fila" style="margin-top:10px; border-top:1px solid var(--borde); padding-top:10px;">
               <button class="btn chico" onclick="guardarPlantillaPlan()">Guardar como plantilla</button>
               <button class="btn chico" onclick="borrarPlantillaPlan()">Borrar seleccionada</button>
+            </div>
+            <div style="margin-top:10px; border-top:1px solid var(--borde); padding-top:10px;">
+              <button class="btn chico" onclick="exportarPlanReloj()">⌚ Exportar al reloj Garmin (.FIT)</button>
+              <label style="display:flex; align-items:center; gap:8px; margin-top:6px;"><input type="checkbox" id="chkRelojRitmo" checked style="width:auto;"><span>Con objetivo de ritmo en los bloques de velocidad (sacalo si en la cinta el reloj mide mal el ritmo)</span></label>
+              <div class="estado-conexion" id="estadoReloj" style="margin-top:6px;">Arma un entrenamiento para el reloj con los bloques de este plan.</div>
             </div>
             <div class="estado-conexion" id="resumenPlan" style="margin-top:8px;"></div>
           </div>
@@ -3674,6 +3679,13 @@
        correr_sesiones de localStorage, que puede no entrar si el espacio compartido está lleno. Ahora actualizarFormaCompartida
        anota calorias = caloriasEst (metabólicas, con el peso; sin peso no se anota) y repararCaloriasForma() completa al abrir la
        app las entradas de Correr que no las tienen, tomándolas de la sesión guardada en la base.
+   v167: ⌚ EXPORTAR EL PLAN POR BLOQUES AL RELOJ GARMIN (Hugo, 12-dic: "¿puedo cargar o exportar un pace pro o un entrenamiento con
+       intensidades o ritmos y pausas a mi reloj garmin armado en la app?"). Botón "⌚ Exportar al reloj Garmin (.FIT)" en el Plan por
+       bloques: arma un archivo de entrenamiento .FIT (exportarPlanReloj, pasosRelojDePlan, fitEntrenamiento) y lo comparte o descarga.
+       Constante → ritmo ±0,3 km/h (opcional); zona → rango de pulso en ppm; incremental → escalones o rango; hasta zona → termina al
+       pasar el piso de la zona; repeticiones y recuperación; repetir el plan. Garmin Connect no importa entrenamientos: se copia a
+       GARMIN/NewFiles por USB o se sube a Intervals.icu. PacePro (estrategia sobre un recorrido) no se puede armar desde un archivo.
+       Prueba: node tests/fit.js (decodifica con el FIT SDK de Garmin).
    v166: BARRA DE ZONAS DEL HUD CON ESCALA REAL Y COLORES DE 7 ZONAS DISTINGUIBLES (Hugo, 6-dic, con captura de Sesión: "que la marca de
        pulsaciones recorra las zonas de colores con precisión, y que los colores se diferencien según estén configuradas las zonas, 5 o 7").
        La marca saltaba al centro de la zona y todas las zonas medían lo mismo. Ahora la barra va del 70 % al 112 % del pulso de umbral con
@@ -6768,6 +6780,144 @@ function descripcionUnaVez(b, plan) {
       ' km/h (' + dirTxt + ' cada ' + fmtSegEscalon(b.duracionEscalonSeg) + ') · ' + escalonesDeBloque(b) + ' escalones · ' + dur;
   }
   return 'Libre' + (b.resto ? ' (hasta completar el total)' : '') + ' · ' + dur;
+}
+
+/* v167: ⌚ EXPORTAR EL PLAN POR BLOQUES AL RELOJ GARMIN como entrenamiento .FIT (mensajes file_id, workout y workout_step del FIT SDK).
+   Garmin Connect no importa archivos de entrenamiento: el .FIT se copia a GARMIN/NewFiles del reloj por USB, o se sube a Intervals.icu,
+   que lo manda al calendario de Garmin Connect. Bloque constante → paso por tiempo con objetivo de ritmo (±0,3 km/h, opcional);
+   mantener zona → paso por tiempo con rango de pulso en ppm (tabla de Friel, mismos bordes que la app; sin umbral, zona del reloj);
+   incremental fijo → un paso por escalón si son pocos y largos, si no un paso con el rango de velocidad; incremental hasta zona →
+   termina cuando el pulso pasa el piso de la zona (Garmin no tiene "sostener N s"); libre → sin objetivo; repetir N veces → trabajo +
+   repetición de (recuperación + trabajo) N−1 veces, así no queda una recuperación de más al final; repetir el plan → repetición de todo
+   (o desplegado si adentro hay repeticiones, porque no todos los relojes aceptan repeticiones anidadas). */
+// usa fitCrc (CRC del FIT SDK) del entrenamiento del Plan de carrera
+// pasos: [{nombre, durTipo:'tiempo'|'abierto'|'pulsoMayor'|'repetir', durValor (s | ppm | índice desde), objetivo:null|{tipo:'velocidad',lo,hi km/h}|{tipo:'pulso',lo,hi ppm}|{tipo:'zonaReloj',z}, veces, intensidad:'activo'|'descanso'|'recuperacion'|'calentamiento'|'enfriamiento'}]
+function fitEntrenamiento(nombre, pasos, ahoraMs) {
+  const out = [];
+  const u8 = v => out.push(v & 0xFF), u16 = v => { u8(v); u8(v >> 8); }, u32 = v => { u16(v & 0xFFFF); u16(Math.floor(v / 65536)); };
+  const str = (s, n) => { const b = new TextEncoder().encode(String(s || '')); let k = Math.min(b.length, n - 1); while (k > 0 && (b[k] & 0xC0) === 0x80) k--; for (let i = 0; i < n; i++) u8(i < k ? b[i] : 0); };
+  const def = (local, global, campos) => { u8(0x40 | local); u8(0); u8(0); u16(global); u8(campos.length); campos.forEach(c => { u8(c[0]); u8(c[1]); u8(c[2]); }); };
+  // file_id
+  def(0, 0, [[0, 1, 0x00], [1, 2, 0x84], [2, 2, 0x84], [3, 4, 0x8C], [4, 4, 0x86]]);
+  u8(0); u8(5); u16(255); u16(0); u32(Math.floor(((ahoraMs || Date.now()) / 1000) % 4294967295) || 1); u32(Math.max(0, Math.floor((ahoraMs || Date.now()) / 1000) - 631065600));
+  // workout
+  def(1, 26, [[4, 1, 0x00], [6, 2, 0x84], [8, 32, 0x07]]);
+  u8(1); u8(1); u16(pasos.length); str(nombre, 32);
+  // workout_step
+  def(2, 27, [[254, 2, 0x84], [0, 32, 0x07], [1, 1, 0x00], [2, 4, 0x86], [3, 1, 0x00], [4, 4, 0x86], [5, 4, 0x86], [6, 4, 0x86], [7, 1, 0x00]]);
+  const INT = { activo: 0, descanso: 1, calentamiento: 2, enfriamiento: 3, recuperacion: 4 };
+  pasos.forEach((p, i) => {
+    let dT = 5, dV = 0, tT = 2, tV = 0, lo = 0, hi = 0;
+    if (p.durTipo === 'tiempo') { dT = 0; dV = Math.round(p.durValor * 1000); }
+    else if (p.durTipo === 'pulsoMayor') { dT = 3; dV = Math.round(p.durValor) + 100; }
+    else if (p.durTipo === 'repetir') { dT = 6; dV = p.durValor; tV = p.veces; }
+    const o = p.objetivo;
+    if (p.durTipo !== 'repetir' && o) {
+      if (o.tipo === 'velocidad') { tT = 0; lo = Math.round(o.lo / 3.6 * 1000); hi = Math.round(o.hi / 3.6 * 1000); }
+      else if (o.tipo === 'pulso') { tT = 1; lo = Math.round(o.lo) + 100; hi = Math.round(o.hi) + 100; }
+      else if (o.tipo === 'zonaReloj') { tT = 1; tV = o.z; }
+    }
+    u8(2); u16(i); str(p.nombre, 32); u8(dT); u32(dV); u8(tT); u32(tV); u32(lo); u32(hi); u8(INT[p.intensidad] != null ? INT[p.intensidad] : 0);
+  });
+  const datos = new Uint8Array(out);
+  const cab = new Uint8Array(14), dv = new DataView(cab.buffer);
+  cab[0] = 14; cab[1] = 0x20; dv.setUint16(2, 2132, true); dv.setUint32(4, datos.length, true); cab.set([46, 70, 73, 84], 8); // ".FIT"
+  dv.setUint16(12, fitCrc(cab.subarray(0, 12)), true);
+  const todo = new Uint8Array(14 + datos.length + 2);
+  todo.set(cab, 0); todo.set(datos, 14);
+  const c = fitCrc(todo.subarray(0, 14 + datos.length));
+  todo[todo.length - 2] = c & 0xFF; todo[todo.length - 1] = c >> 8;
+  return todo;
+}
+// rango de pulso (ppm) de un bloque de zona, con los bordes de la app: de ceil(u·desde) a ceil(u·hasta)−1
+function fitRangoPulso(b, umbral) {
+  const rz = rangoZonaBloque(b), d = HR_ZONAS_7[rz.lo - 1], h = HR_ZONAS_7[rz.hi - 1];
+  const lo = d.min > 0 ? Math.ceil(umbral * d.min) : Math.max(40, Math.round(umbral * 0.6));
+  const hi = Number.isFinite(h.max) ? Math.ceil(umbral * h.max) - 1 : Math.min(230, Math.ceil(umbral * 1.15));
+  return { lo, hi };
+}
+function fitObjetivoZona(b, umbral) {
+  if (umbral) { const r = fitRangoPulso(b, umbral); return { tipo: 'pulso', lo: r.lo, hi: r.hi }; }
+  return { tipo: 'zonaReloj', z: Math.min(5, b.zonaObjetivo) };
+}
+const FIT_MAX_PASOS = 50; // tope de pasos que acepta Garmin (el mismo que el Plan de carrera)
+// Arma los pasos del reloj a partir del plan. opts: {umbral, ritmo (bool: objetivo de velocidad en los bloques de velocidad)}
+function pasosRelojDePlan(plan, opts) {
+  const umbral = opts && opts.umbral, conRitmo = !(opts && opts.ritmo === false);
+  const vel = (v, m) => conRitmo && v > 0 ? { tipo: 'velocidad', lo: Math.max(0.5, v - (m || 0.3)), hi: v + (m || 0.3) } : null;
+  const kmh = v => v.toFixed(1).replace('.', ',') + ' km/h';
+  const avisos = [];
+  const trabajo = b => { // pasos de UNA vez del bloque
+    if (b.tipo === 'constante') return [{ nombre: kmh(b.velocidadKmh), durTipo: 'tiempo', durValor: b.duracionSeg, objetivo: vel(b.velocidadKmh), intensidad: 'activo' }];
+    if (b.tipo === 'zona') return [{ nombre: 'Mantener ' + nombreZonaBloque(b), durTipo: 'tiempo', durValor: b.duracionSeg, objetivo: fitObjetivoZona(b, umbral), intensidad: 'activo' }];
+    if (b.tipo === 'incremental') {
+      if (b.finPor === 'zona') {
+        const tope = topeIncremental(b), lo = umbral ? fitRangoPulso(b, umbral).lo : null;
+        if (!lo) avisos.push('"Incremental hasta ' + nombreZonaBloque(b) + '": sin pulso de umbral el paso termina con el botón de vuelta');
+        return [{ nombre: 'Subir hasta ' + nombreZonaBloque(b), durTipo: lo ? 'pulsoMayor' : 'abierto', durValor: lo || 0,
+          objetivo: tope != null ? vel((b.velInicialKmh + tope) / 2, (tope - b.velInicialKmh) / 2) : null, intensidad: 'activo' }];
+      }
+      const n = escalonesDeBloque(b), inc = incrementoDireccional(b);
+      if (n <= 12 && b.duracionEscalonSeg >= 30) {
+        const r = [];
+        for (let e = 0; e < n; e++) {
+          const bruto = b.velInicialKmh + e * inc, v = r1Plan(b.velFinalKmh >= b.velInicialKmh ? Math.min(b.velFinalKmh, bruto) : Math.max(b.velFinalKmh, bruto));
+          r.push({ nombre: kmh(v), durTipo: 'tiempo', durValor: b.duracionEscalonSeg, objetivo: vel(v), intensidad: 'activo' });
+        }
+        return r;
+      }
+      const a = Math.min(b.velInicialKmh, b.velFinalKmh), z = Math.max(b.velInicialKmh, b.velFinalKmh);
+      return [{ nombre: b.velInicialKmh.toFixed(1) + '→' + kmh(b.velFinalKmh), durTipo: 'tiempo', durValor: n * b.duracionEscalonSeg, objetivo: vel((a + z) / 2, (z - a) / 2 + 0.3), intensidad: 'activo' }];
+    }
+    const d = duracionUnaVez(b, plan); // libre
+    return [{ nombre: 'Libre', durTipo: d > 0 ? 'tiempo' : 'abierto', durValor: d, objetivo: null, intensidad: 'activo' }];
+  };
+  const pasosPlan = [];
+  let hayRepInterna = false;
+  plan.bloques.forEach(b => {
+    const n = repeticionesBloque(b), t = trabajo(b);
+    pasosPlan.push(...t.map(p => ({ ...p })));
+    if (n > 1) {
+      hayRepInterna = true;
+      const desde = pasosPlan.length, rs = recupSegBloque(b);
+      if (rs > 0) pasosPlan.push({ nombre: 'Recuperación', durTipo: 'tiempo', durValor: rs, objetivo: vel(recupKmhBloque(b)), intensidad: 'recuperacion' });
+      pasosPlan.push(...t.map(p => ({ ...p })));
+      pasosPlan.push({ nombre: '', durTipo: 'repetir', durValor: desde, veces: n - 1, relativo: true });
+    }
+  });
+  const nPlan = Math.max(1, plan.repeticiones || 1);
+  let pasos = [];
+  const copiar = base => pasosPlan.forEach(p => pasos.push(p.durTipo === 'repetir' ? { ...p, durValor: p.durValor + base } : { ...p }));
+  if (nPlan === 1) copiar(0);
+  else if (hayRepInterna) { for (let k = 0; k < nPlan; k++) copiar(pasos.length); }
+  else { copiar(0); pasos.push({ nombre: '', durTipo: 'repetir', durValor: 0, veces: nPlan }); }
+  if (pasos.length > FIT_MAX_PASOS) avisos.push('Quedan ' + pasos.length + ' pasos y el reloj acepta hasta ' + FIT_MAX_PASOS + ': simplificá el plan (menos escalones o repeticiones).');
+  if (!umbral && plan.bloques.some(b => b.tipo === 'zona')) avisos.push('Sin pulso de umbral cargado en Zonas, los bloques de zona usan las zonas de pulso del reloj (5a/5b/5c → Z5).');
+  return { pasos, avisos };
+}
+function nombrePlanReloj() {
+  const sel = document.getElementById('selectorPlantillaPlan');
+  const pl = sel && sel.value ? lsGet(K_PLANES, []).find(p => p.id === sel.value) : null;
+  return pl ? pl.nombre : 'Plan ' + Math.round(duracionTotalPlan(planEnEdicion) / 60) + ' min';
+}
+async function exportarPlanReloj() {
+  const plan = planEnEdicion;
+  if (!plan || !plan.bloques.length) { toast('Primero armá el plan con al menos un bloque'); return; }
+  const ritmo = document.getElementById('chkRelojRitmo') ? document.getElementById('chkRelojRitmo').checked : true;
+  const { pasos, avisos } = pasosRelojDePlan(plan, { umbral: zonas.umbralPulso || null, ritmo });
+  const nombre = nombrePlanReloj();
+  const el = document.getElementById('estadoReloj');
+  if (pasos.length > FIT_MAX_PASOS) { if (el) el.textContent = '⚠️ ' + avisos.join(' '); toast('El plan tiene demasiados pasos para el reloj'); return; }
+  const bytes = fitEntrenamiento(nombre, pasos);
+  const archivo = nombre.replace(/[^\wáéíóúñÁÉÍÓÚÑ ,.-]+/g, '').trim().replace(/\s+/g, '_') + '.fit';
+  if (el) el.innerHTML = '✅ ' + pasos.length + ' pasos en <b>' + archivo + '</b>.' + (avisos.length ? '<br>⚠️ ' + avisos.join('<br>⚠️ ') : '') +
+    '<br>Para pasarlo al reloj: copialo a la carpeta <b>GARMIN/NewFiles</b> con el reloj conectado por cable a la compu (aparece en Entrenamientos), o subilo a Intervals.icu (Calendario → arrastrar el archivo) con Garmin Connect conectado allá.';
+  const blob = new Blob([bytes], { type: 'application/octet-stream' });
+  try {
+    const f = new File([blob], archivo, { type: 'application/octet-stream' });
+    if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: nombre }); return; }
+  } catch (e) { if (e && e.name === 'AbortError') return; }
+  descargarBlob(blob, archivo);
 }
 
 function togglePlan() {
