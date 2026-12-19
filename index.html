@@ -279,7 +279,7 @@
 <body>
 
 <header>
-  <div class="titulowrap"><h1>Correr</h1><span class="ver">v168</span></div>
+  <div class="titulowrap"><h1>Correr</h1><span class="ver">v169</span></div>
   <span id="hdrFecha" style="font-size:11px;color:var(--muted);font-family:var(--mono);"></span>
 </header>
 
@@ -3681,6 +3681,12 @@
        correr_sesiones de localStorage, que puede no entrar si el espacio compartido está lleno. Ahora actualizarFormaCompartida
        anota calorias = caloriasEst (metabólicas, con el peso; sin peso no se anota) y repararCaloriasForma() completa al abrir la
        app las entradas de Correr que no las tienen, tomándolas de la sesión guardada en la base.
+   v169: ⌚ LAS CARRERAS DE GARMIN IMPORTADAS EN MI PLAN SE VEN EN EL HISTORIAL (Hugo, 19-dic, con captura del Historial: "quisiera ver
+       aquí las sesiones de garmin que subo a mi plan"). Tarjeta "⌚ GARMIN · IMPORTADA EN MI PLAN" intercalada por fecha
+       (sesionesGarminMiPlan, htmlTarjetaGarmin): duración, km, ritmo y pulso; "Abrir" muestra TSS, cadencia, desnivel, desacople,
+       las curvas de ritmo, pulso, cadencia y altura y las vueltas (abrirGarminDetalle, leerDetalleMiPlan: base miplan_actividades
+       de Mi plan, solo lectura, sin crearla). Solo para ver: no entran en umbral, VMA, mejores esfuerzos ni fantasma, y se borran en
+       Mi plan. La que empieza a menos de 10 min de una sesión de Correr no se repite (se avisa cuántas).
    v168: ⌚ PASADAS AL RELOJ GARMIN (Hugo, 12-dic: "¿estas pasadas se pueden mandar al garmin?"). Botón "⌚ Mandar al reloj Garmin
        (.FIT)" en la tarjeta Pasadas (pasosRelojDePasadas, exportarPasadasReloj, entregarFitReloj compartido con el Plan por bloques):
        entrada en calor, cada pasada por distancia con el ritmo objetivo ± la tolerancia, recuperación por tiempo o hasta bajar del
@@ -11814,13 +11820,120 @@ function renderZonas() {
 /* ============================================================
    RENDER: HISTORIAL
    ============================================================ */
+/* v169: ⌚ CARRERAS DE GARMIN QUE SE IMPORTARON EN MI PLAN, en el Historial (Hugo, 19-dic: "quisiera ver aquí las sesiones de
+   garmin que subo a mi plan"). Solo lectura: el resumen sale del registro compartido de la Forma (entradas 'garmin_…' con
+   deporte 'carrera', que escribe Mi plan al importar .fit/.tcx) y la curva de la base de Mi plan (IndexedDB miplan_actividades,
+   se abre sin crearla). No se cuentan en lo de Correr (umbral, VMA, mejores esfuerzos, fantasma) ni se borran desde acá.
+   Si una ya está en Correr (empieza a menos de 10 min de una sesión de Correr), no se repite. */
+function sesionesGarminMiPlan(propias) {
+  let reg = [];
+  try { reg = JSON.parse(localStorage.getItem(K_FORMA_COMPARTIDA) || '[]'); } catch (e) { console.warn('registro de forma ilegible', e); }
+  if (!Array.isArray(reg)) return { lista: [], repetidas: 0 };
+  const inicios = (propias || []).map(s => s.inicioISO ? new Date(s.inicioISO).getTime() : new Date(s.fecha).getTime() - (s.duracionSeg || 0) * 1000).filter(Number.isFinite);
+  let repetidas = 0;
+  const lista = reg.filter(r => r && typeof r.id === 'string' && r.id.startsWith('garmin_') && r.deporte === 'carrera').map(r => {
+    const conHora = Number.isFinite(r.inicioMs);
+    const [a, m, d] = String(r.fecha || '').split('-').map(Number);
+    const ms = conHora ? r.inicioMs : (a ? new Date(a, m - 1, d, 12).getTime() : 0);
+    return { garmin: true, id: r.id, ms, conHora, duracionSeg: r.duracionSeg || 0, distanciaM: r.distanciaM || 0, pulsoPromedio: r.pulso || null,
+      pulsoMax: r.pulsoMax || null, ritmoSegKm: r.ritmoSegKm || (r.distanciaM > 0 && r.duracionSeg > 0 ? r.duracionSeg / (r.distanciaM / 1000) : null),
+      cadencia: r.cadencia || null, elevM: r.elevM, tss: r.tss, detalle: !!r.detalle, desacople: r.desacople };
+  }).filter(g => {
+    if (g.conHora && inicios.some(t => Math.abs(t - g.ms) < 10 * 60 * 1000)) { repetidas++; return false; }
+    return true;
+  });
+  return { lista, repetidas };
+}
+function htmlTarjetaGarmin(g) {
+  const f = new Date(g.ms);
+  const fecha = f.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) + (g.conHora ? ' ' + f.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }) : '');
+  const datos = [segAHMS(Math.round(g.duracionSeg)), (g.distanciaM / 1000).toFixed(2) + ' km'];
+  if (g.ritmoSegKm) datos.push(segAMMSS(Math.round(g.ritmoSegKm)) + '/km');
+  if (g.pulsoPromedio) datos.push('♥ ' + g.pulsoPromedio + (g.pulsoMax ? '/' + g.pulsoMax : ''));
+  return '<div class="sesion-item" style="display:block;" onclick="abrirGarminDetalle(\'' + g.id + '\')">' +
+    '<div class="sesion-tag" style="background:#10283a; color:#7cc4f0;">⌚ GARMIN · IMPORTADA EN MI PLAN</div>' +
+    '<div class="sesion-fecha">' + fecha + '</div>' +
+    '<div class="sesion-datos">' + datos.join(' · ') + '</div>' +
+    '<div class="sesion-acciones"><button onclick="event.stopPropagation(); abrirGarminDetalle(\'' + g.id + '\')" id="btnG_' + g.id + '">↗ Abrir</button></div>' +
+    '<div id="detG_' + g.id + '" onclick="event.stopPropagation()"></div></div>';
+}
+// la base de Mi plan, solo lectura: si no existe no se crea (se aborta la creación)
+function leerDetalleMiPlan(id) {
+  return new Promise((ok, mal) => {
+    let rq, creando = false;
+    try { rq = indexedDB.open('miplan_actividades'); } catch (e) { mal(e); return; }
+    rq.onupgradeneeded = () => { creando = true; rq.transaction.abort(); };
+    rq.onerror = () => { if (creando) ok(null); else mal(rq.error || new Error('no pude abrir la base de Mi plan')); };
+    rq.onsuccess = () => {
+      const db = rq.result;
+      if (!db.objectStoreNames.contains('actividades')) { db.close(); ok(null); return; }
+      const g = db.transaction('actividades', 'readonly').objectStore('actividades').get(id);
+      g.onsuccess = () => { db.close(); ok(g.result || null); };
+      g.onerror = () => { db.close(); mal(g.error); };
+    };
+  });
+}
+function svgCurvaGarmin(t, ys, o) {
+  const W = 320, H = 90, pts = [];
+  // suavizado: media móvil de o.v muestras
+  const v = o.v || 9, sm = ys.map((_, i) => { let s = 0, n = 0; for (let k = Math.max(0, i - v); k <= Math.min(ys.length - 1, i + v); k++) if (ys[k] != null) { s += ys[k]; n++; } return n ? s / n : null; });
+  sm.forEach((y, i) => { if (y != null && t[i] != null && (!o.tope || (y >= o.tope[0] && y <= o.tope[1]))) pts.push([t[i], y]); });
+  if (pts.length < 5) return '';
+  const tmax = pts[pts.length - 1][0] || 1; let lo = Infinity, hi = -Infinity; pts.forEach(p => { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); });
+  if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
+  const X = x => 4 + x / tmax * (W - 8), Y = y => o.inv ? 6 + (y - lo) / (hi - lo) * (H - 18) : H - 12 - (y - lo) / (hi - lo) * (H - 18);
+  const d = pts.map((p, i) => (i ? 'L' : 'M') + X(p[0]).toFixed(1) + ' ' + Y(p[1]).toFixed(1)).join('');
+  const fmt = o.fmt || (x => Math.round(x));
+  return '<div style="font-size:11px; color:var(--muted); margin-top:8px;">' + o.titulo + '</div><svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%; display:block; background:var(--panel2); border-radius:6px;">' +
+    '<path d="' + d + '" fill="none" stroke="' + o.color + '" stroke-width="1.5"/>' +
+    '<text x="4" y="12" fill="#9fb0bf" font-size="9">' + fmt(o.inv ? lo : hi) + '</text><text x="4" y="' + (H - 2) + '" fill="#9fb0bf" font-size="9">' + fmt(o.inv ? hi : lo) + '</text>' +
+    '<text x="' + (W - 4) + '" y="' + (H - 2) + '" fill="#9fb0bf" font-size="9" text-anchor="end">' + Math.round(tmax / 60) + ' min</text></svg>';
+}
+async function abrirGarminDetalle(id) {
+  const cont = document.getElementById('detG_' + id), btn = document.getElementById('btnG_' + id); if (!cont) return;
+  if (cont.dataset.abierto === '1') { cont.innerHTML = ''; cont.dataset.abierto = ''; if (btn) btn.textContent = '↗ Abrir'; return; }
+  const g = sesionesGarminMiPlan([]).lista.find(x => x.id === id); if (!g) return;
+  const filas = [];
+  const fila = (k, v) => { if (v != null && v !== '') filas.push('<tr><td>' + k + '</td><td style="text-align:right; font-family:var(--mono);">' + v + '</td></tr>'); };
+  fila('TSS', g.tss != null ? Math.round(g.tss) : null);
+  if (g.pulsoPromedio && zonas.umbralPulso) fila('Pulso medio / umbral', Math.round(100 * g.pulsoPromedio / zonas.umbralPulso) + ' %');
+  fila('Cadencia', g.cadencia ? g.cadencia + ' pasos/min' : null);
+  fila('Desnivel +', g.elevM ? g.elevM + ' m' : null);
+  fila('Desacople aeróbico', g.desacople != null ? Number(g.desacople).toFixed(1) + ' %' : null);
+  let html = '<table style="width:100%; font-size:12px; margin-top:8px;">' + filas.join('') + '</table>';
+  cont.innerHTML = html + '<div style="font-size:11px; color:var(--muted); margin-top:6px;">Cargando la curva…</div>';
+  cont.dataset.abierto = '1'; if (btn) btn.textContent = '▲ Cerrar';
+  let det = null, err = '';
+  try { det = g.detalle ? await leerDetalleMiPlan(id) : null; } catch (e) { err = e && e.message ? e.message : String(e); console.error('detalle garmin', e); }
+  const m = det && det.muestras;
+  if (m && m.t) {
+    if (m.vel) html += svgCurvaGarmin(m.t, m.vel.map(v => v > 0.5 ? 1000 / v : null), { titulo: 'Ritmo (más rápido arriba)', color: '#6ec6a0', inv: true, tope: [150, 720], v: 15, fmt: x => segAMMSS(Math.round(x)) });
+    if (m.hr) html += svgCurvaGarmin(m.t, m.hr, { titulo: 'Pulso (ppm)', color: '#e0705a' });
+    if (m.cad) html += svgCurvaGarmin(m.t, m.cad, { titulo: 'Cadencia', color: '#8ab4f8', v: 15 });
+    if (m.alt) html += svgCurvaGarmin(m.t, m.alt, { titulo: 'Altura (m)', color: '#d0b070' });
+  }
+  if (det && det.vueltas && det.vueltas.length > 1) {
+    html += '<details style="margin-top:8px;"><summary style="cursor:pointer; font-size:12px;">Vueltas (' + det.vueltas.length + ')</summary><table style="width:100%; font-size:11px; font-family:var(--mono);"><tr><td>#</td><td>Tiempo</td><td>km</td><td>Ritmo</td><td>Pulso</td></tr>' +
+      det.vueltas.slice(0, 200).map(l => '<tr><td>' + l.n + '</td><td>' + (l.durSeg ? segAHMS(Math.round(l.durSeg)) : '–') + '</td><td>' + (l.distM ? (l.distM / 1000).toFixed(2) : '–') + '</td><td>' +
+        (l.velProm > 0 ? segAMMSS(Math.round(1000 / l.velProm)) : '–') + '</td><td>' + (l.hrProm ? Math.round(l.hrProm) + (l.hrMax ? '/' + Math.round(l.hrMax) : '') : '–') + '</td></tr>').join('') + '</table></details>';
+  }
+  if (err) html += '<div style="font-size:11px; color:#ff8a8a; margin-top:6px;">⚠️ No pude leer la curva de Mi plan: ' + err + '</div>';
+  else if (g.detalle && !det) html += '<div style="font-size:11px; color:var(--muted); margin-top:6px;">La curva no está en este teléfono (¿se importó en otro navegador?).</div>';
+  html += '<div style="font-size:11px; color:var(--muted); margin-top:6px;">Se ve acá pero vive en Mi plan: para borrarla o volver a importarla, hacelo allá.</div>';
+  cont.innerHTML = html;
+}
 function renderHistorial() {
   const sesiones = [...bigGet(K_SESIONES, [])].sort((a, b) => new Date(b.fecha) - new Date(a.fecha));
   const cont = document.getElementById('listaSesiones');
-  if (!sesiones.length) {
+  const gar = sesionesGarminMiPlan(sesiones); // v169
+  if (!sesiones.length && !gar.lista.length) {
     cont.innerHTML = '<div class="vacio">Todavía no guardaste ninguna sesión</div>';
   } else {
-    cont.innerHTML = sesiones.map(s => {
+    // v169: se intercalan por fecha las carreras de Garmin importadas en Mi plan
+    const items = sesiones.map(s => ({ s, ms: new Date(s.fecha).getTime() })).concat(gar.lista.map(g => ({ g, ms: g.ms }))).sort((a, b) => b.ms - a.ms);
+    cont.innerHTML = (gar.repetidas ? '<div class="estado-conexion" style="margin-bottom:8px;">⌚ ' + gar.repetidas + (gar.repetidas === 1 ? ' carrera de Garmin importada en Mi plan no se repite: ya está' : ' carreras de Garmin importadas en Mi plan no se repiten: ya están') + ' acá como sesión de Correr.</div>' : '') +
+      items.map(({ s, g }) => {
+      if (g) return htmlTarjetaGarmin(g);
       const fecha = new Date(s.fecha).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) + ' ' +
         new Date(s.fecha).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
       const km = (s.distanciaM / 1000).toFixed(2);
