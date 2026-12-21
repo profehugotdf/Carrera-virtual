@@ -279,7 +279,7 @@
 <body>
 
 <header>
-  <div class="titulowrap"><h1>Correr</h1><span class="ver">v169</span></div>
+  <div class="titulowrap"><h1>Correr</h1><span class="ver">v170</span></div>
   <span id="hdrFecha" style="font-size:11px;color:var(--muted);font-family:var(--mono);"></span>
 </header>
 
@@ -905,6 +905,10 @@
     <div class="card">
       <h2 id="detalleTitulo">Sesión</h2>
       <div id="detalleResumen"></div>
+    </div>
+    <div class="card" id="cardParcialesDetalle" style="display:none;">
+      <h2>Ritmo por kilómetro</h2>
+      <div id="parcialesDetalle"></div>
     </div>
     <div class="card" id="cardUmbralCarreraDetalle" style="display:none;">
       <h2>Umbral desde carrera</h2>
@@ -3681,6 +3685,11 @@
        correr_sesiones de localStorage, que puede no entrar si el espacio compartido está lleno. Ahora actualizarFormaCompartida
        anota calorias = caloriasEst (metabólicas, con el peso; sin peso no se anota) y repararCaloriasForma() completa al abrir la
        app las entradas de Correr que no las tienen, tomándolas de la sesión guardada en la base.
+   v170: 📏 RITMO POR KILÓMETRO (Hugo, 21-dic, con captura del detalle de una carrera de Garmin: "quisiera ver el ritmo por
+       kilómetro de las sesiones, propias e importadas"). parcialesKm (pura, tests/parciales.js) + htmlParcialesKm: tabla con tiempo,
+       ritmo, barra (verde el km más rápido, naranja el más lento), pulso medio y desnivel + por km; el último tramo con su ritmo
+       equivalente. En el detalle de las sesiones de Correr (tarjeta "Ritmo por kilómetro") y en el de las carreras de Garmin
+       importadas en Mi plan. Además la cadencia de Garmin se ve en pasos/min (cadPasos: venía por pierna, la captura decía 85).
    v169: ⌚ LAS CARRERAS DE GARMIN IMPORTADAS EN MI PLAN SE VEN EN EL HISTORIAL (Hugo, 19-dic, con captura del Historial: "quisiera ver
        aquí las sesiones de garmin que subo a mi plan"). Tarjeta "⌚ GARMIN · IMPORTADA EN MI PLAN" intercalada por fecha
        (sesionesGarminMiPlan, htmlTarjetaGarmin): duración, km, ritmo y pulso; "Abrir" muestra TSS, cadencia, desnivel, desacople,
@@ -11837,7 +11846,7 @@ function sesionesGarminMiPlan(propias) {
     const ms = conHora ? r.inicioMs : (a ? new Date(a, m - 1, d, 12).getTime() : 0);
     return { garmin: true, id: r.id, ms, conHora, duracionSeg: r.duracionSeg || 0, distanciaM: r.distanciaM || 0, pulsoPromedio: r.pulso || null,
       pulsoMax: r.pulsoMax || null, ritmoSegKm: r.ritmoSegKm || (r.distanciaM > 0 && r.duracionSeg > 0 ? r.duracionSeg / (r.distanciaM / 1000) : null),
-      cadencia: r.cadencia || null, elevM: r.elevM, tss: r.tss, detalle: !!r.detalle, desacople: r.desacople };
+      cadencia: r.cadencia ? cadPasos(r.cadencia) : null, elevM: r.elevM, tss: r.tss, detalle: !!r.detalle, desacople: r.desacople };
   }).filter(g => {
     if (g.conHora && inicios.some(t => Math.abs(t - g.ms) < 10 * 60 * 1000)) { repetidas++; return false; }
     return true;
@@ -11907,9 +11916,11 @@ async function abrirGarminDetalle(id) {
   try { det = g.detalle ? await leerDetalleMiPlan(id) : null; } catch (e) { err = e && e.message ? e.message : String(e); console.error('detalle garmin', e); }
   const m = det && det.muestras;
   if (m && m.t) {
+    const ps = parcialesKm(m.t, m.dist, m.hr, m.alt, m.vel); // v170
+    if (ps.length) html += '<div style="font-size:12px; font-weight:700; margin-top:10px;">Ritmo por kilómetro</div>' + htmlParcialesKm(ps);
     if (m.vel) html += svgCurvaGarmin(m.t, m.vel.map(v => v > 0.5 ? 1000 / v : null), { titulo: 'Ritmo (más rápido arriba)', color: '#6ec6a0', inv: true, tope: [150, 720], v: 15, fmt: x => segAMMSS(Math.round(x)) });
     if (m.hr) html += svgCurvaGarmin(m.t, m.hr, { titulo: 'Pulso (ppm)', color: '#e0705a' });
-    if (m.cad) html += svgCurvaGarmin(m.t, m.cad, { titulo: 'Cadencia', color: '#8ab4f8', v: 15 });
+    if (m.cad) html += svgCurvaGarmin(m.t, m.cad.map(c => c > 0 ? cadPasos(c) : null), { titulo: 'Cadencia (pasos/min)', color: '#8ab4f8', v: 15, tope: [100, 260] });
     if (m.alt) html += svgCurvaGarmin(m.t, m.alt, { titulo: 'Altura (m)', color: '#d0b070' });
   }
   if (det && det.vueltas && det.vueltas.length > 1) {
@@ -12301,6 +12312,66 @@ function corregirCadenciaTcx(sesiones, s) {
   logBLE('Sesión importada: cadencia corregida a pasos por minuto (' + s.cadenciaPromedio + ' spm)', '#4FD8C4');
   return true;
 }
+/* v170: 📏 RITMO POR KILÓMETRO (Hugo, 21-dic: "quisiera ver el ritmo por kilómetro de las sesiones, propias e importadas").
+   parcialesKm (pura): con tiempo y distancia acumulada (o velocidad, si no hay distancia) interpola el momento en que se pasa
+   cada km; el último tramo, si tiene ≥ 50 m, va con su ritmo equivalente. Pulso medio y desnivel + de cada km si hay datos.
+   Se ve en el detalle de las sesiones de Correr (#cardParcialesDetalle) y en el de las carreras de Garmin de Mi plan. */
+function parcialesKm(t, d, hr, alt, vel) {
+  const n = t.length; if (n < 2) return [];
+  let dist = d;
+  if (!dist || dist.every(x => x == null)) {
+    if (!vel) return [];
+    dist = [0]; for (let i = 1; i < n; i++) dist.push(dist[i - 1] + (vel[i - 1] > 0 ? vel[i - 1] : 0) * Math.max(0, t[i] - t[i - 1]));
+  } else { let u = 0; dist = dist.map(x => (x != null && x >= u) ? (u = x) : u); } // huecos y retrocesos: la última conocida
+  const res = []; let tIni = t[0], kIni = 0, hrS = 0, hrT = 0, sube = 0, altPrev = alt && alt[0] != null ? alt[0] : null;
+  const cerrar = (tFin, dFin, parcial) => {
+    const m = dFin - kIni, seg = tFin - tIni;
+    res.push({ km: res.length + 1, distM: m, seg, ritmo: m > 0 ? seg / (m / 1000) : null, hr: hrT > 0 ? Math.round(hrS / hrT) : null, sube: alt ? Math.round(sube) : null, parcial });
+    tIni = tFin; kIni = dFin; hrS = 0; hrT = 0; sube = 0;
+  };
+  for (let i = 1; i < n; i++) {
+    const dt = Math.max(0, t[i] - t[i - 1]);
+    if (hr && hr[i] > 0) { hrS += hr[i] * dt; hrT += dt; }
+    if (alt && alt[i] != null) { if (altPrev != null && alt[i] - altPrev > 0) sube += alt[i] - altPrev; altPrev = alt[i]; }
+    while (dist[i] >= kIni + 1000 && dist[i] > dist[i - 1]) {
+      const meta = kIni + 1000, f = (meta - dist[i - 1]) / (dist[i] - dist[i - 1]);
+      cerrar(t[i - 1] + f * (t[i] - t[i - 1]), meta, false);
+    }
+  }
+  if (dist[n - 1] - kIni >= 50) cerrar(t[n - 1], dist[n - 1], true);
+  return res;
+}
+function htmlParcialesKm(ps) {
+  if (!ps.length) return '<div class="estado-conexion">Esta sesión no tiene datos de distancia por segundo para armar los parciales.</div>';
+  ps.forEach(p => { if (p.ritmo) p.ritmo = Math.round(p.ritmo); }); // al segundo: lo que se ve
+  const enteros = ps.filter(p => !p.parcial && p.ritmo), rs = enteros.map(p => p.ritmo);
+  const distintos = rs.length > 1 && Math.min(...rs) !== Math.max(...rs);
+  const rap = distintos ? Math.min(...rs) : null, len = distintos ? Math.max(...rs) : null;
+  const todos = ps.filter(p => p.ritmo).map(p => p.ritmo), lo = Math.min(...todos), hi = Math.max(...todos);
+  const hayHr = ps.some(p => p.hr), hayAlt = ps.some(p => p.sube != null);
+  let h = '<table style="width:100%; font-size:12px; font-family:var(--mono); border-collapse:collapse;"><tr style="color:var(--muted);"><td>Km</td><td>Tiempo</td><td>Ritmo</td><td style="width:30%;"></td>' + (hayHr ? '<td>Pulso</td>' : '') + (hayAlt ? '<td>Sube</td>' : '') + '</tr>';
+  ps.forEach(p => {
+    const w = p.ritmo ? Math.round(30 + 70 * (hi > lo ? (hi - p.ritmo) / (hi - lo) : 1)) : 0; // más rápido = barra más larga
+    const col = p.ritmo === rap ? '#6ec6a0' : (p.ritmo === len ? '#e0a85a' : '#5f8fb5');
+    h += '<tr><td>' + (p.parcial ? (p.distM / 1000).toFixed(2) : p.km) + '</td><td>' + segAMMSS(Math.round(p.seg)) + '</td><td style="font-weight:700;">' + (p.ritmo ? segAMMSS(Math.round(p.ritmo)) : '–') + '</td>' +
+      '<td><span style="display:block; height:8px; border-radius:3px; background:' + col + '; width:' + w + '%;"></span></td>' +
+      (hayHr ? '<td>' + (p.hr || '–') + '</td>' : '') + (hayAlt ? '<td>' + (p.sube != null ? p.sube + ' m' : '–') + '</td>' : '') + '</tr>';
+  });
+  h += '</table>';
+  if (rap) h += '<div style="font-size:11px; color:var(--muted); margin-top:6px;"><span style="color:#6ec6a0;">■</span> km más rápido ' + segAMMSS(Math.round(rap)) + ' · <span style="color:#e0a85a;">■</span> más lento ' + segAMMSS(Math.round(len)) +
+    (ps.some(p => p.parcial) ? ' · el último tramo va con su ritmo equivalente' : '') + '</div>';
+  return h;
+}
+function renderParcialesDetalle(s) {
+  const card = document.getElementById('cardParcialesDetalle'), el = document.getElementById('parcialesDetalle');
+  if (!card || !el) return;
+  const pts = puntosDeSesion(s);
+  if (!pts.length || !(s.distanciaM >= 300)) { card.style.display = 'none'; return; }
+  card.style.display = 'block';
+  el.innerHTML = htmlParcialesKm(parcialesKm(pts.map(p => p.t), pts.map(p => p.distAcum), pts.map(p => p.pulso), pts[0].alt != null ? pts.map(p => p.alt) : null));
+}
+// la cadencia de carrera de los archivos de Garmin viene por pierna (85 = 170 pasos/min); mismo criterio que corregirCadenciaTcx
+function cadPasos(c) { return c > 0 && c < 110 ? c * 2 : c; }
 function abrirDetalle(id) {
   const sesiones = bigGet(K_SESIONES, []);
   const s = sesiones.find(x => x.id === id);
@@ -12315,6 +12386,7 @@ function abrirDetalle(id) {
   document.getElementById('lblRpeDetalle').textContent = s.rpe != null ? s.rpe : '--';
   document.getElementById('descRpeDetalle').textContent = RPE_DESCRIPCIONES[s.rpe || 5];
   renderTestVmaDetalle(s);
+  renderParcialesDetalle(s); // v170
   renderUmbralCarrera('umbralCarreraDetalle', 'cardUmbralCarreraDetalle', s, true); // v119
   document.getElementById('overlayDetalle').classList.add('activa');
   document.getElementById('overlayDetalle').scrollTop = 0;
